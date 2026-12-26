@@ -14,7 +14,7 @@ import type { FetchLike } from "../src/server/mihomo";
 const temporaryDirectories: string[] = [];
 
 async function createTempDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "mihomo-pilot-import-api-test-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "stormpetrel-import-api-test-"));
   temporaryDirectories.push(directory);
   return directory;
 }

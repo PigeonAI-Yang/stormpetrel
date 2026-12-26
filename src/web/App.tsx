@@ -108,9 +108,9 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">MP</div>
+          <div className="brand-mark" aria-hidden="true">SP</div>
           <div>
-            <strong>米霍莫领航</strong>
+            <strong>Stormpetrel 暴风海燕</strong>
             <span>简单中文代理面板</span>
           </div>
         </div>

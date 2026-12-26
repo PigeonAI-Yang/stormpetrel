@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
+  checkApiClientGuard,
   checkCorePurity,
   checkFrontendDesignGates,
   checkImportBoundaries,
+  checkNoAlwaysOnAgentProse,
   checkReactComponentSize,
   checkRequiredScripts,
   checkServerEntry
@@ -19,18 +24,29 @@ describe("executable architecture guard", () => {
     expect(checkServerEntry('Bun.serve({ hostname: "127.0.0.1", port, fetch: app.fetch })')).toEqual([]);
   });
 
+  test("fails when API routes omit the same-origin client guard", () => {
+    const failures = checkApiClientGuard("export function createApp() { return null; }");
+
+    expect(failures.map((failure) => failure.rule)).toEqual(["same-origin-client-guard"]);
+  });
+
+  test("passes API routes that enforce the shared client header", () => {
+    expect(checkApiClientGuard("pilotClientHeaderName; pilotClientHeaderValue;")).toEqual([]);
+  });
+
   test("fails when frontend code imports server modules or bypasses the API boundary", () => {
     const failures = checkImportBoundaries([
       {
         file: "src/web/App.tsx",
-        source: 'import { createApp } from "../server/app";\nfetch("/api/health");\nwindow.localStorage.getItem("x");'
+        source: 'import { createApp } from "../server/app";\nfetch("/api/health");\nwindow.localStorage.getItem("x");\nconst props = { dangerouslySetInnerHTML: { __html: "x" } };'
       }
     ]);
 
     expect(failures.map((failure) => failure.rule)).toEqual([
       "frontend-backend-boundary",
       "single-api-boundary",
-      "single-storage-boundary"
+      "single-storage-boundary",
+      "no-html-injection"
     ]);
   });
 
@@ -41,6 +57,20 @@ describe("executable architecture guard", () => {
         source: 'import type { OverviewResponse } from "../../shared/control-plane";\nexport function Overview() { return null; }'
       }
     ])).toEqual([]);
+  });
+
+  test("fails when server code imports React or frontend modules", () => {
+    const failures = checkImportBoundaries([
+      {
+        file: "src/server/app.ts",
+        source: 'import React from "react";\nimport App from "../web/App";\nexport const value = [React, App];'
+      }
+    ]);
+
+    expect(failures.map((failure) => failure.rule)).toEqual([
+      "backend-frontend-boundary",
+      "backend-frontend-boundary"
+    ]);
   });
 
   test("fails core modules that import filesystem, process, network, server, or UI boundaries", () => {
@@ -98,10 +128,15 @@ describe("executable architecture guard", () => {
     ])).toEqual([]);
   });
 
-  test("fails frontend CSS that uses hex colors or banned gradient text", () => {
-    const failures = checkFrontendDesignGates(":root { --bg: #111111; --primary: oklch(0.62 0.09 200); } .x { background-clip: text; }");
+  test("fails frontend CSS that violates color, gradient-text, or radius gates", () => {
+    const failures = checkFrontendDesignGates(":root { --bg: #111111; --primary: oklch(0.62 0.09 200); } .x { background-clip: text; border-radius: 32px; }");
 
-    expect(failures.map((failure) => failure.rule)).toEqual(["oklch-color-tokens", "design-tokens", "no-gradient-text"]);
+    expect(failures.map((failure) => failure.rule)).toEqual([
+      "oklch-color-tokens",
+      "design-tokens",
+      "no-gradient-text",
+      "radius-discipline"
+    ]);
   });
 
   test("fails package manifests that omit executable gates", () => {
@@ -109,5 +144,21 @@ describe("executable architecture guard", () => {
 
     expect(failures.length).toBeGreaterThan(0);
     expect(failures.every((failure) => failure.rule === "hard-gate-scripts")).toBe(true);
+  });
+
+  test("fails always-on agent prose files in the repository root", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "stormpetrel-guard-prose-test-"));
+    try {
+      for (const file of ["AGENTS.md", "CLAUDE.md", ".cursorrules"]) {
+        writeFileSync(path.join(root, file), "always-on prose\n", "utf8");
+      }
+
+      const failures = checkNoAlwaysOnAgentProse(root);
+
+      expect(failures).toHaveLength(3);
+      expect(failures.every((failure) => failure.rule === "no-prose-agent-rules")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

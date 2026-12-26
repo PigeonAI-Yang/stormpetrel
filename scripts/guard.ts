@@ -28,14 +28,14 @@ export function checkRequiredScripts(packageJsonSource: string, file = "package.
     return [violation("hard-gate-scripts", file, "package.json must be valid JSON so the hard gates are inspectable")];
   }
   if (!isRecord(parsed)) {
-    return [violation("hard-gate-scripts", file, "package.json must contain executable scripts for typecheck, lint, test, guard, build, verify, and check")];
+    return [violation("hard-gate-scripts", file, "package.json must contain executable scripts for typecheck, lint, test, guard, core:install, build, verify, check, and prepare")];
   }
   const scripts = parsed.scripts;
   if (!isRecord(scripts)) {
-    return [violation("hard-gate-scripts", file, "package.json must contain executable scripts for typecheck, lint, test, guard, build, verify, and check")];
+    return [violation("hard-gate-scripts", file, "package.json must contain executable scripts for typecheck, lint, test, guard, core:install, build, verify, check, and prepare")];
   }
 
-  const required = ["dev", "build", "start", "typecheck", "lint", "test", "guard", "verify", "check"] as const;
+  const required = ["dev", "build", "start", "typecheck", "lint", "test", "guard", "core:install", "verify", "check", "prepare"] as const;
   return required.flatMap((name) => {
     const command = scripts[name];
     return typeof command === "string" && command.length > 0
@@ -58,7 +58,7 @@ export function checkServerEntry(source: string, file = "src/server/index.ts"): 
 export function checkApiClientGuard(source: string, file = "src/server/app.ts"): GuardViolation[] {
   return source.includes("pilotClientHeaderName") && source.includes("pilotClientHeaderValue")
     ? []
-    : [violation("same-origin-client-guard", file, "API routes must require the shared Mihomo Pilot client header")];
+    : [violation("same-origin-client-guard", file, "API routes must require the shared Stormpetrel client header")];
 }
 
 function importSpecifiers(source: string): string[] {

@@ -11,7 +11,7 @@ import {
 const temporaryDirectories: string[] = [];
 
 async function createTempDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "mihomo-pilot-reload-test-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "stormpetrel-reload-test-"));
   temporaryDirectories.push(directory);
   return directory;
 }

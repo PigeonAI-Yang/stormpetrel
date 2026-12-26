@@ -163,7 +163,7 @@ describe("control API", () => {
     const response = await api(harness, "/api/health", { trusted: false });
 
     expect(response.status).toBe(403);
-    expect(apiProblemSchema.parse(await response.json()).detail).toContain("Mihomo Pilot web shell");
+    expect(apiProblemSchema.parse(await response.json()).detail).toContain("Stormpetrel web shell");
     expect(harness.calls).toHaveLength(0);
   });
 

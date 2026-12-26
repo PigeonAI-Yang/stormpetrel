@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const pilotClientHeaderName = "x-mihomo-pilot-client";
+export const pilotClientHeaderName = "x-stormpetrel-client";
 export const pilotClientHeaderValue = "web/1";
 
 export const modeSchema = z.enum(["rule", "global", "direct"]);

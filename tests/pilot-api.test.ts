@@ -22,7 +22,7 @@ import type { CoreTestRunner } from "../src/server/reload";
 const temporaryDirectories: string[] = [];
 
 async function createTempDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "mihomo-pilot-api-test-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "stormpetrel-api-test-"));
   temporaryDirectories.push(directory);
   return directory;
 }

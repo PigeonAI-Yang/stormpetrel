@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "mihomo-pilot",
+      "name": "stormpetrel",
       "dependencies": {
         "hono": "4.13.24",
         "react": "19.2.0",

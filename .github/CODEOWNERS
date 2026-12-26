@@ -1,0 +1,11 @@
+# All changes require the repository owner by default.
+* @PigeonAI-Yang
+
+# Engineering gates and their enforcement machinery require explicit owner review.
+/scripts/guard.ts @PigeonAI-Yang
+/scripts/check-gate-tamper.ts @PigeonAI-Yang
+/eslint.config.js @PigeonAI-Yang
+/tsconfig.json @PigeonAI-Yang
+/.githooks/ @PigeonAI-Yang
+/.github/workflows/ @PigeonAI-Yang
+/tests/guard.test.ts @PigeonAI-Yang

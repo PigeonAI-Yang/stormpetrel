@@ -8,7 +8,7 @@ import { loadPilotStore, savePilotStore } from "../src/server/pilot-store";
 const temporaryDirectories: string[] = [];
 
 async function createTempDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "mihomo-pilot-store-test-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "stormpetrel-store-test-"));
   temporaryDirectories.push(directory);
   return directory;
 }

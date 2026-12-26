@@ -23,7 +23,7 @@ function stop(): void {
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
 
-console.info("mihomo-pilot dev servers: api http://127.0.0.1:8787, web http://127.0.0.1:5173");
+console.info("stormpetrel dev servers: api http://127.0.0.1:8787, web http://127.0.0.1:5173");
 
 const exitCode = await Promise.race([server.exited, web.exited]);
 stop();

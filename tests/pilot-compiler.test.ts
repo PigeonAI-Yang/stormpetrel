@@ -63,7 +63,7 @@ function landingNode(overrides: Partial<PilotNode> = {}): PilotNode {
     port: 3443,
     role: "landing",
     enabled: true,
-    rawConfig: { uuid: "landing-uuid", network: "tcp" },
+    rawConfig: { uuid: "12345678-1234-4234-8234-123456789abc", network: "tcp" },
     ...overrides
   };
 }
@@ -125,7 +125,7 @@ describe("pure pilot compiler", () => {
       type: "vless",
       server: "landing.example.com",
       port: 3443,
-      uuid: "landing-uuid",
+      uuid: "12345678-1234-4234-8234-123456789abc",
       "dialer-proxy": "Relay Edge"
     });
     expect(document.proxies.map((proxy) => proxy.name)).toEqual([

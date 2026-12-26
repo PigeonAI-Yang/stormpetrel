@@ -150,7 +150,7 @@ async function withTemporaryConfig<T>(
   callback: (configPath: string) => Promise<T>
 ): Promise<T> {
   await mkdir(directory, { recursive: true });
-  const temporaryConfigPath = path.join(directory, `.mihomo-pilot-validate-${process.pid}-${randomUUID()}.yaml`);
+  const temporaryConfigPath = path.join(directory, `.stormpetrel-validate-${process.pid}-${randomUUID()}.yaml`);
   await writeFile(temporaryConfigPath, yaml, "utf8");
   try {
     return await callback(temporaryConfigPath);

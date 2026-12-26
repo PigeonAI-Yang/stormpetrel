@@ -98,7 +98,7 @@ async function route(request: Request): Promise<Response> {
         },
         {
           id: "conn-2",
-          metadata: { network: "udp", type: "QUIC", sourceIP: "127.0.0.1", sourcePort: "5002", destinationIP: "1.1.1.1", destinationPort: "443", process: "sync.exe" },
+          metadata: { network: "udp", type: "QUIC", sourceIP: "127.0.0.1", sourcePort: "5002", destinationIP: "203.0.113.1", destinationPort: "443", process: "sync.exe" },
           upload: 2000,
           download: 3000,
           start: "2026-12-27T01:01:00Z",

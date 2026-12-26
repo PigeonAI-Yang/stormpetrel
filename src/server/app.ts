@@ -168,7 +168,7 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
 
   app.use("/api/*", async (context, next) => {
     if (context.req.header(pilotClientHeaderName) !== pilotClientHeaderValue) {
-      return problemResponse(403, "untrusted client", "API requests must originate from the Mihomo Pilot web shell");
+      return problemResponse(403, "untrusted client", "API requests must originate from the Stormpetrel web shell");
     }
     await next();
     return undefined;

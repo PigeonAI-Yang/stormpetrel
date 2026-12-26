@@ -1,7 +1,7 @@
 {
-  "name": "mihomo-pilot",
+  "name": "stormpetrel",
   "version": "0.1.0",
-  "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "bun scripts/dev.ts",
@@ -11,8 +11,10 @@
     "lint": "eslint .",
     "test": "bun test",
     "guard": "bun scripts/guard.ts",
-    "verify": "bun run typecheck && bun run lint && bun run test && bun run guard && bun run build",
-    "check": "bun run verify"
+    "core:install": "bun scripts/install-mihomo.ts",
+    "verify": "bun run core:install && bun run typecheck && bun run lint && bun run test && bun run guard && bun run build",
+    "check": "bun run verify",
+    "prepare": "git config core.hooksPath .githooks"
   },
   "dependencies": {
     "hono": "4.13.24",

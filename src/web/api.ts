@@ -28,7 +28,7 @@ import {
   type PilotModelResponse
 } from "../shared/pilot";
 
-const storageKey = "mihomo-pilot.controller-settings";
+const storageKey = "stormpetrel.controller-settings";
 
 export const defaultControllerSettings: ControllerSettings = {
   baseUrl: "http://127.0.0.1:9090"

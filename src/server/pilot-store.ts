@@ -5,14 +5,14 @@ import { pilotStoreSchema, type PilotStore, type PilotStoreInput } from "../shar
 import { writeTextFileAtomic } from "./atomic-file";
 
 export function defaultPilotStorePath(): string {
-  if (process.env.MIHOMO_PILOT_DATA_PATH !== undefined && process.env.MIHOMO_PILOT_DATA_PATH !== "") {
-    return process.env.MIHOMO_PILOT_DATA_PATH;
+  if (process.env.STORMPETREL_DATA_PATH !== undefined && process.env.STORMPETREL_DATA_PATH !== "") {
+    return process.env.STORMPETREL_DATA_PATH;
   }
   const appData = process.env.APPDATA;
   if (appData !== undefined && appData !== "") {
-    return path.join(appData, "mihomo-pilot", "pilot-model.json");
+    return path.join(appData, "stormpetrel", "pilot-model.json");
   }
-  return path.join(os.homedir(), ".local", "share", "mihomo-pilot", "pilot-model.json");
+  return path.join(os.homedir(), ".local", "share", "stormpetrel", "pilot-model.json");
 }
 
 export async function loadPilotStore(filePath: string): Promise<PilotStore | null> {
