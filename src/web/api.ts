@@ -1,0 +1,146 @@
+import type { z } from "zod";
+import {
+  apiProblemSchema,
+  connectionsResponseSchema,
+  controllerSettingsSchema,
+  delayResponseSchema,
+  healthResponseSchema,
+  overviewResponseSchema,
+  pilotClientHeaderName,
+  pilotClientHeaderValue,
+  proxiesResponseSchema,
+  rulesResponseSchema,
+  type ControllerSettings,
+  type DelayResponse,
+  type HealthResponse,
+  type Mode,
+  type ConnectionsResponse,
+  type OverviewResponse,
+  type ProxiesResponse,
+  type RulesResponse
+} from "../shared/control-plane";
+
+const storageKey = "mihomo-pilot.controller-settings";
+
+export const defaultControllerSettings: ControllerSettings = {
+  baseUrl: "http://127.0.0.1:9090"
+};
+
+export function normalizeControllerSettings(input: ControllerSettings): ControllerSettings {
+  const parsed = controllerSettingsSchema.parse(input);
+  const normalized: ControllerSettings = { baseUrl: parsed.baseUrl.trim() };
+  if (parsed.secret !== undefined && parsed.secret !== "") {
+    normalized.secret = parsed.secret;
+  }
+  return normalized;
+}
+
+export function loadControllerSettings(): ControllerSettings {
+  const stored = window.localStorage.getItem(storageKey);
+  if (stored === null) {
+    return defaultControllerSettings;
+  }
+  try {
+    return normalizeControllerSettings(controllerSettingsSchema.parse(JSON.parse(stored)));
+  } catch {
+    return defaultControllerSettings;
+  }
+}
+
+export function hasStoredControllerSettings(): boolean {
+  return window.localStorage.getItem(storageKey) !== null;
+}
+
+export function saveControllerSettings(settings: ControllerSettings): void {
+  window.localStorage.setItem(storageKey, JSON.stringify(normalizeControllerSettings(settings)));
+}
+
+interface RequestOptions {
+  readonly method?: string;
+  readonly body?: unknown;
+}
+
+export class PilotApiError extends Error {
+  public readonly status: number;
+
+  public constructor(message: string, status: number) {
+    super(message);
+    this.name = "PilotApiError";
+    this.status = status;
+  }
+}
+
+export interface PilotClient {
+  health(): Promise<HealthResponse>;
+  overview(): Promise<OverviewResponse>;
+  updateMode(mode: Mode): Promise<void>;
+  proxies(): Promise<ProxiesResponse>;
+  selectProxy(groupName: string, proxyName: string): Promise<void>;
+  testDelay(name: string): Promise<DelayResponse>;
+  rules(): Promise<RulesResponse>;
+  setRuleDisabled(index: number, disabled: boolean): Promise<void>;
+  connections(): Promise<ConnectionsResponse>;
+  closeConnection(id: string): Promise<void>;
+  closeAllConnections(): Promise<void>;
+}
+
+export function createPilotClient(settings: ControllerSettings): PilotClient {
+  async function send(path: string, options: RequestOptions = {}): Promise<Response> {
+    const headers = new Headers();
+    headers.set(pilotClientHeaderName, pilotClientHeaderValue);
+    headers.set("x-mihomo-url", settings.baseUrl);
+    if (settings.secret !== undefined) {
+      headers.set("x-mihomo-secret", settings.secret);
+    }
+
+    const init: RequestInit = {
+      method: options.method ?? "GET",
+      headers
+    };
+    if (options.body !== undefined) {
+      headers.set("content-type", "application/json");
+      init.body = JSON.stringify(options.body);
+    }
+
+    const response = await fetch(path, init);
+    if (!response.ok) {
+      let detail = `control plane returned HTTP ${response.status}`;
+      try {
+        const problem = apiProblemSchema.safeParse(await response.json());
+        if (problem.success) {
+          detail = problem.data.detail;
+        }
+      } catch {
+        detail = `control plane returned HTTP ${response.status}`;
+      }
+      throw new PilotApiError(detail, response.status);
+    }
+    return response;
+  }
+
+  async function requestJson<T>(path: string, schema: z.ZodType<T>, options: RequestOptions = {}): Promise<T> {
+    const response = await send(path, options);
+    return schema.parse(await response.json());
+  }
+
+  async function requestVoid(path: string, options: RequestOptions = {}): Promise<void> {
+    await send(path, options);
+  }
+
+  return {
+    health: () => requestJson("/api/health", healthResponseSchema),
+    overview: () => requestJson("/api/overview", overviewResponseSchema),
+    updateMode: (mode) => requestVoid("/api/config/mode", { method: "PATCH", body: { mode } }),
+    proxies: () => requestJson("/api/proxies", proxiesResponseSchema),
+    selectProxy: (groupName, proxyName) => requestVoid(`/api/proxies/${encodeURIComponent(groupName)}/select`, {
+      method: "PUT",
+      body: { name: proxyName }
+    }),
+    testDelay: (name) => requestJson(`/api/proxies/${encodeURIComponent(name)}/delay`, delayResponseSchema),
+    rules: () => requestJson("/api/rules", rulesResponseSchema),
+    setRuleDisabled: (index, disabled) => requestVoid("/api/rules", { method: "PATCH", body: { index, disabled } }),
+    connections: () => requestJson("/api/connections", connectionsResponseSchema),
+    closeConnection: (id) => requestVoid(`/api/connections/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    closeAllConnections: () => requestVoid("/api/connections", { method: "DELETE" })
+  };
+}
