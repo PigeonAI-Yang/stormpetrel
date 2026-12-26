@@ -116,10 +116,12 @@ async function route(request: Request): Promise<Response> {
   return json({ message: "not found" }, 404);
 }
 
+const mockPort = Number.parseInt(process.env.MIHOMO_MOCK_PORT ?? "19090", 10);
+
 Bun.serve({
   hostname: "127.0.0.1",
-  port: 19090,
+  port: mockPort,
   fetch: route
 });
 
-console.info("mock mihomo listening at http://127.0.0.1:19090");
+console.info(`mock mihomo listening at http://127.0.0.1:${mockPort}`);

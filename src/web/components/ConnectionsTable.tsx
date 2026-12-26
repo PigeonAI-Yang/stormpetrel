@@ -12,35 +12,35 @@ export function ConnectionsTable({ state, onCloseConnection, onCloseAll }: Conne
   const connections = state.data?.connections ?? [];
 
   return (
-    <section className="panel-section" aria-label="Connections">
+    <section className="panel-section" aria-label="连接">
       <div className="panel-heading">
         <div>
-          <p className="section-kicker">Traffic</p>
-          <h2>Connections</h2>
+          <p className="section-kicker">流量</p>
+          <h2>连接</h2>
         </div>
         <div className="heading-actions">
-          <span className="count-pill">{connections.length} active</span>
+          <span className="count-pill">{connections.length} 个活动连接</span>
           <button type="button" className="button-danger" disabled={connections.length === 0} onClick={onCloseAll}>
-            Close all
+            全部关闭
           </button>
         </div>
       </div>
       {state.error === null ? null : <p className="inline-error">{state.error}</p>}
       {connections.length === 0 ? (
-        <div className="empty-inline">No active connections. New traffic will appear here without refreshing the page.</div>
+        <div className="empty-inline">当前没有活动连接。产生新流量后会自动显示在这里。</div>
       ) : (
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Destination</th>
-                <th>Process</th>
-                <th>Chain</th>
-                <th>Rule</th>
-                <th className="numeric">Up</th>
-                <th className="numeric">Down</th>
-                <th>Started</th>
-                <th><span className="visually-hidden">Actions</span></th>
+                <th>目标</th>
+                <th>进程</th>
+                <th>链路</th>
+                <th>规则</th>
+                <th className="numeric">上传</th>
+                <th className="numeric">下载</th>
+                <th>开始时间</th>
+                <th><span className="visually-hidden">操作</span></th>
               </tr>
             </thead>
             <tbody>
@@ -57,7 +57,7 @@ export function ConnectionsTable({ state, onCloseConnection, onCloseAll }: Conne
                   <td className="numeric">{formatBytes(connection.download)}</td>
                   <td>{formatClock(connection.start)}</td>
                   <td>
-                    <button type="button" className="row-action" onClick={() => onCloseConnection(connection.id)}>Close</button>
+                    <button type="button" className="row-action" onClick={() => onCloseConnection(connection.id)}>关闭</button>
                   </td>
                 </tr>
               ))}

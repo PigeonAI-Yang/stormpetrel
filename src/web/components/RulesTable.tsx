@@ -23,20 +23,20 @@ export function RulesTable({ state, pendingRuleIndexes, onToggleRule }: RulesTab
   const visibleRules = rules.slice(0, renderedRuleLimit);
 
   return (
-    <section className="panel-section" aria-label="Rules">
+    <section className="panel-section" aria-label="规则">
       <div className="panel-heading">
         <div>
-          <p className="section-kicker">Matching</p>
-          <h2>Rules</h2>
+          <p className="section-kicker">匹配</p>
+          <h2>规则</h2>
         </div>
         <label className="filter-control">
-          <span className="visually-hidden">Filter rules</span>
-          <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter rules" spellCheck={false} />
+          <span className="visually-hidden">过滤规则</span>
+          <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="过滤规则" spellCheck={false} />
         </label>
       </div>
       {state.error === null ? null : <p className="inline-error">{state.error}</p>}
       {rules.length === 0 ? (
-        <div className="empty-inline">No rules match this filter.</div>
+        <div className="empty-inline">没有符合过滤条件的规则。</div>
       ) : (
         <>
           <div className="table-wrap table-wrap-rules">
@@ -44,11 +44,11 @@ export function RulesTable({ state, pendingRuleIndexes, onToggleRule }: RulesTab
               <thead>
                 <tr>
                   <th className="numeric">#</th>
-                  <th>Type</th>
-                  <th>Payload</th>
-                  <th>Target</th>
-                  <th className="numeric">Hits</th>
-                  <th>Enabled</th>
+                  <th>类型</th>
+                  <th>内容</th>
+                  <th>目标</th>
+                  <th className="numeric">命中</th>
+                  <th>启用</th>
                 </tr>
               </thead>
               <tbody>
@@ -69,7 +69,7 @@ export function RulesTable({ state, pendingRuleIndexes, onToggleRule }: RulesTab
                             disabled={pendingRuleIndexes.has(rule.index)}
                             onChange={(event) => onToggleRule(rule.index, !event.target.checked)}
                           />
-                          <span>{disabled ? "off" : "on"}</span>
+                          <span>{disabled ? "关" : "开"}</span>
                         </label>
                       </td>
                     </tr>
@@ -79,7 +79,7 @@ export function RulesTable({ state, pendingRuleIndexes, onToggleRule }: RulesTab
             </table>
           </div>
           {rules.length > renderedRuleLimit ? (
-            <p className="muted-line table-limit">Showing {renderedRuleLimit} of {rules.length} matching rules. Narrow the filter to edit a later rule.</p>
+            <p className="muted-line table-limit">正在显示 {rules.length} 条匹配规则中的前 {renderedRuleLimit} 条。请继续输入关键字，再修改后面的规则。</p>
           ) : null}
         </>
       )}

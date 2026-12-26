@@ -16,7 +16,7 @@ function controllerLabel(health: HealthResponse | null): string {
   if (health?.controller.connected === false) {
     return health.controller.error;
   }
-  return "checking controller";
+  return "正在检查控制器";
 }
 
 export function Overview({ state, healthState, pendingMode, onModeChange }: OverviewProps) {
@@ -26,7 +26,7 @@ export function Overview({ state, healthState, pendingMode, onModeChange }: Over
 
   if (overview === null && state.status === "loading") {
     return (
-      <section className="overview-grid" aria-label="Controller overview">
+      <section className="overview-grid" aria-label="控制器概览">
         {Array.from({ length: 4 }, (_, index) => <div className="metric-skeleton" key={index} />)}
       </section>
     );
@@ -37,7 +37,7 @@ export function Overview({ state, healthState, pendingMode, onModeChange }: Over
       <section className="empty-state">
         <div className="status-orb status-orb-error" aria-hidden="true" />
         <div>
-          <h2>Controller is not answering</h2>
+          <h2>控制器没有回应</h2>
           <p>{state.error ?? controllerLabel(health)}</p>
         </div>
       </section>
@@ -45,21 +45,21 @@ export function Overview({ state, healthState, pendingMode, onModeChange }: Over
   }
 
   return (
-    <section className="overview-panel" aria-label="Controller overview">
+    <section className="overview-panel" aria-label="控制器概览">
       <div className="core-identity">
         <div className={`status-orb ${connected ? "status-orb-ok" : "status-orb-error"}`} aria-hidden="true" />
         <div>
-          <p className="section-kicker">Core</p>
+          <p className="section-kicker">内核</p>
           <h1>{controllerLabel(health)}</h1>
           <p className="muted-line">
-            {overview.meta ? "Meta build" : "mihomo build"} · {overview.allowLan ? "LAN exposed" : "local inbound"} · log {overview.logLevel}
+            {overview.meta ? "Meta 内核" : "mihomo 内核"} · {overview.allowLan ? "允许局域网连接" : "仅本机连接"} · 日志 {overview.logLevel}
           </p>
         </div>
       </div>
 
       <div className="overview-controls">
         <label className="mode-control">
-          Mode
+          模式
           <select
             value={overview.mode}
             disabled={pendingMode || !connected}
@@ -70,28 +70,28 @@ export function Overview({ state, healthState, pendingMode, onModeChange }: Over
               }
             }}
           >
-            <option value="rule">rule</option>
-            <option value="global">global</option>
-            <option value="direct">direct</option>
+            <option value="rule">规则</option>
+            <option value="global">全局</option>
+            <option value="direct">直连</option>
           </select>
         </label>
       </div>
 
       <dl className="metrics-row">
         <div>
-          <dt>Active connections</dt>
+          <dt>当前连接</dt>
           <dd>{overview.activeConnections}</dd>
         </div>
         <div>
-          <dt>Uploaded</dt>
+          <dt>已上传</dt>
           <dd>{formatBytes(overview.uploadTotal)}</dd>
         </div>
         <div>
-          <dt>Downloaded</dt>
+          <dt>已下载</dt>
           <dd>{formatBytes(overview.downloadTotal)}</dd>
         </div>
         <div>
-          <dt>Core memory</dt>
+          <dt>内核内存</dt>
           <dd>{formatBytes(overview.memory)}</dd>
         </div>
       </dl>

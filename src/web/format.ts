@@ -17,7 +17,7 @@ export function formatBytes(value: number): string {
 
 export function formatLatency(history: readonly ProxyHistory[] | undefined): string {
   const latest = history?.at(-1);
-  return latest === undefined ? "—" : `${latest.delay} ms`;
+  return latest === undefined ? "—" : `${latest.delay} 毫秒`;
 }
 
 export function formatClock(isoDate: string): string {
@@ -25,16 +25,30 @@ export function formatClock(isoDate: string): string {
   if (Number.isNaN(date.getTime())) {
     return "—";
   }
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export function formatDateTime(isoDate: string): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) {
+    return "—";
+  }
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  });
 }
 
 export function connectionDestination(metadata: ConnectionMetadata): string {
-  const host = metadata.host ?? metadata.sniffHost ?? metadata.destinationIP ?? "unknown";
+  const host = metadata.host ?? metadata.sniffHost ?? metadata.destinationIP ?? "未知";
   return metadata.destinationPort === undefined ? host : `${host}:${metadata.destinationPort}`;
 }
 
 export function connectionSource(metadata: ConnectionMetadata): string {
-  const host = metadata.sourceIP ?? "local";
+  const host = metadata.sourceIP ?? "本机";
   return metadata.sourcePort === undefined ? host : `${host}:${metadata.sourcePort}`;
 }
 
@@ -43,5 +57,5 @@ export function connectionProcess(metadata: ConnectionMetadata): string {
 }
 
 export function compactChain(chains: readonly string[]): string {
-  return chains.length === 0 ? "direct" : chains.join(" → ");
+  return chains.length === 0 ? "直连" : chains.join(" → ");
 }

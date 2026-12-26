@@ -19,6 +19,14 @@ import {
   type ProxiesResponse,
   type RulesResponse
 } from "../shared/control-plane";
+import {
+  checkPilotNodesResponseSchema,
+  importClashResponseSchema,
+  pilotModelResponseSchema,
+  type CheckPilotNodesResponse,
+  type ImportClashResponse,
+  type PilotModelResponse
+} from "../shared/pilot";
 
 const storageKey = "mihomo-pilot.controller-settings";
 
@@ -72,6 +80,9 @@ export class PilotApiError extends Error {
 
 export interface PilotClient {
   health(): Promise<HealthResponse>;
+  pilotModel(): Promise<PilotModelResponse>;
+  importClash(path?: string): Promise<ImportClashResponse>;
+  checkPilotNodes(nodeIds?: readonly string[]): Promise<CheckPilotNodesResponse>;
   overview(): Promise<OverviewResponse>;
   updateMode(mode: Mode): Promise<void>;
   proxies(): Promise<ProxiesResponse>;
@@ -129,6 +140,15 @@ export function createPilotClient(settings: ControllerSettings): PilotClient {
 
   return {
     health: () => requestJson("/api/health", healthResponseSchema),
+    pilotModel: () => requestJson("/api/pilot/model", pilotModelResponseSchema),
+    importClash: (path) => requestJson("/api/pilot/import", importClashResponseSchema, {
+      method: "POST",
+      body: path === undefined ? {} : { path }
+    }),
+    checkPilotNodes: (nodeIds) => requestJson("/api/pilot/status/check", checkPilotNodesResponseSchema, {
+      method: "POST",
+      body: nodeIds === undefined ? {} : { nodeIds: [...nodeIds] }
+    }),
     overview: () => requestJson("/api/overview", overviewResponseSchema),
     updateMode: (mode) => requestVoid("/api/config/mode", { method: "PATCH", body: { mode } }),
     proxies: () => requestJson("/api/proxies", proxiesResponseSchema),

@@ -24,15 +24,15 @@ export function SettingsPanel({ initialSettings, onSave, onClose }: SettingsPane
   return (
     <section className="settings-panel" aria-labelledby="controller-settings-title">
       <div>
-        <p className="section-kicker">Controller target</p>
-        <h2 id="controller-settings-title">Connect to the local mihomo core</h2>
+        <p className="section-kicker">控制器目标</p>
+        <h2 id="controller-settings-title">连接本机 mihomo 内核</h2>
         <p className="settings-copy">
-          Clash Verge usually exposes the controller at <code>http://127.0.0.1:9090</code>. The secret stays in this browser profile.
+          Clash Verge 通常把控制器开在本机 <code>http://127.0.0.1:9090</code>。 密钥只保存在这个浏览器里。
         </p>
       </div>
       <form className="settings-form" onSubmit={submit}>
         <label>
-          Controller URL
+          控制器地址
           <input
             required
             type="url"
@@ -43,19 +43,19 @@ export function SettingsPanel({ initialSettings, onSave, onClose }: SettingsPane
           />
         </label>
         <label>
-          Secret
+          密钥
           <input
             type="password"
             value={secret}
             onChange={(event) => setSecret(event.target.value)}
-            placeholder="optional"
+            placeholder="没有可留空"
             autoComplete="off"
             spellCheck={false}
           />
         </label>
         <div className="settings-actions">
-          <button type="submit" className="button-primary">Save target</button>
-          <button type="button" className="button-secondary" onClick={onClose}>Cancel</button>
+          <button type="submit" className="button-primary">保存</button>
+          <button type="button" className="button-secondary" onClick={onClose}>取消</button>
         </div>
       </form>
     </section>

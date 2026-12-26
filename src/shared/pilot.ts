@@ -133,3 +133,72 @@ export const applyPilotRequestSchema = z.preprocess(
   })
 );
 export type ApplyPilotRequest = z.output<typeof applyPilotRequestSchema>;
+
+export const unsupportedClashEntrySchema = z.object({
+  name: z.string().trim().min(1).max(256),
+  type: z.string().trim().min(1).max(64).nullable(),
+  reason: z.string().trim().min(1).max(512)
+});
+export type UnsupportedClashEntry = z.infer<typeof unsupportedClashEntrySchema>;
+
+export const pilotPublicNodeSchema = pilotNodeSchema.omit({ rawConfig: true });
+export type PilotPublicNode = z.output<typeof pilotPublicNodeSchema>;
+
+export const pilotPublicConfigSchema = z.object({
+  nodes: z.array(pilotPublicNodeSchema).max(500),
+  chains: z.array(pilotChainSchema).max(200),
+  aiLock: aiLockPolicySchema,
+  dailyFailover: dailyFailoverPolicySchema
+});
+export type PilotPublicConfig = z.output<typeof pilotPublicConfigSchema>;
+
+export const pilotStoreSchema = z.object({
+  version: z.literal(1),
+  importedAt: z.string().min(1),
+  sourcePath: z.string().min(1).nullable(),
+  config: pilotConfigSchema,
+  unsupported: z.array(unsupportedClashEntrySchema).max(500).default([]),
+  statuses: z.record(identifierSchema, nodeProbeResultSchema).default({})
+});
+export type PilotStore = z.output<typeof pilotStoreSchema>;
+export type PilotStoreInput = z.input<typeof pilotStoreSchema>;
+
+export const pilotPublicModelSchema = z.object({
+  version: z.literal(1),
+  importedAt: z.string().min(1),
+  config: pilotPublicConfigSchema,
+  unsupported: z.array(unsupportedClashEntrySchema).max(500),
+  statuses: z.record(identifierSchema, nodeProbeResultSchema)
+});
+export type PilotPublicModel = z.output<typeof pilotPublicModelSchema>;
+
+export const pilotModelResponseSchema = z.object({
+  model: pilotPublicModelSchema.nullable()
+});
+export type PilotModelResponse = z.infer<typeof pilotModelResponseSchema>;
+
+export const importClashRequestSchema = z.object({
+  path: z.string().trim().min(1).max(4096).optional()
+});
+export type ImportClashRequest = z.output<typeof importClashRequestSchema>;
+
+export const importClashResponseSchema = z.object({
+  importedNodeCount: z.number().int().nonnegative(),
+  importedChainCount: z.number().int().nonnegative(),
+  unsupportedCount: z.number().int().nonnegative(),
+  unsupported: z.array(unsupportedClashEntrySchema),
+  model: pilotPublicModelSchema
+});
+export type ImportClashResponse = z.infer<typeof importClashResponseSchema>;
+
+export const checkPilotNodesRequestSchema = z.object({
+  nodeIds: z.array(identifierSchema).min(1).max(500).optional(),
+  timeoutMs: z.number().int().min(100).max(30000).default(5000)
+});
+export type CheckPilotNodesRequest = z.output<typeof checkPilotNodesRequestSchema>;
+
+export const checkPilotNodesResponseSchema = z.object({
+  results: z.array(nodeProbeResultSchema),
+  model: pilotPublicModelSchema
+});
+export type CheckPilotNodesResponse = z.infer<typeof checkPilotNodesResponseSchema>;

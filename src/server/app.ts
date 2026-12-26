@@ -23,15 +23,25 @@ import {
 import {
   applyPilotRequestSchema,
   applyResponseSchema,
+  checkPilotNodesRequestSchema,
+  checkPilotNodesResponseSchema,
   compileResponseSchema,
+  importClashRequestSchema,
+  importClashResponseSchema,
   pilotConfigSchema,
+  pilotModelResponseSchema,
   probeNodesRequestSchema,
   probeNodesResponseSchema,
-  validateResponseSchema
+  validateResponseSchema,
+  type PilotStore
 } from "../shared/pilot";
 import { compilePilotConfig, PilotConfigError } from "../core/compiler";
+import { ClashImportFormatError, importClashProfile } from "../core/import-clash";
+import { resolveClashProfile, type ClashProfileResolver } from "./clash-profile";
 import { HttpInputError, UpstreamError, errorMessage } from "./errors";
 import { MihomoClient, type FetchLike, type MihomoClientOptions } from "./mihomo";
+import { toPublicPilotModel } from "./pilot-model";
+import { defaultPilotStorePath, loadPilotStore, savePilotStore } from "./pilot-store";
 import { probeNodes, type ExitIpFetcher } from "./probe";
 import {
   applyConfigYaml,
@@ -52,6 +62,8 @@ export interface AppDependencies {
   readonly pilotConfigPath?: string;
   readonly probeExitIpFetcher?: ExitIpFetcher;
   readonly probeConcurrency?: number;
+  readonly pilotStorePath?: string;
+  readonly clashProfileResolver?: ClashProfileResolver;
 }
 
 function problemResponse(status: number, title: string, detail: string): Response {
@@ -118,6 +130,8 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
   const defaultBaseUrl = dependencies.defaultBaseUrl ?? process.env.MIHOMO_CONTROLLER_URL ?? "http://127.0.0.1:9090";
   const defaultSecret = dependencies.defaultSecret ?? process.env.MIHOMO_SECRET;
   const now = dependencies.now ?? (() => new Date());
+  const pilotStorePath = dependencies.pilotStorePath ?? defaultPilotStorePath();
+  const clashProfileResolver = dependencies.clashProfileResolver ?? resolveClashProfile;
 
   function targetFor(context: Context): ControllerTarget {
     const defaults: { baseUrl: string; secret?: string } = { baseUrl: defaultBaseUrl };
@@ -141,6 +155,9 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     }
     if (error instanceof PilotConfigError) {
       return problemResponse(400, "invalid pilot config", error.issues.join("; "));
+    }
+    if (error instanceof ClashImportFormatError) {
+      return problemResponse(400, "invalid clash profile", error.message);
     }
     if (error instanceof UpstreamError) {
       const status = error.upstreamStatus === 404 ? 404 : 502;
@@ -192,6 +209,91 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
       };
       return jsonResponse(healthResponseSchema, payload);
     }
+  });
+
+  app.get("/api/pilot/model", async () => {
+    const store = await loadPilotStore(pilotStorePath);
+    return jsonResponse(pilotModelResponseSchema, {
+      model: store === null ? null : toPublicPilotModel(store)
+    });
+  });
+
+  app.post("/api/pilot/import", async (context) => {
+    const body = await parseJsonBody(context, importClashRequestSchema);
+    const source = await clashProfileResolver(body.path);
+    const imported = importClashProfile(source.yaml);
+    const previous = await loadPilotStore(pilotStorePath);
+    const statuses: PilotStore["statuses"] = {};
+    if (previous !== null) {
+      for (const node of imported.config.nodes) {
+        const priorStatus = previous.statuses[node.id];
+        if (priorStatus !== undefined) {
+          statuses[node.id] = priorStatus;
+        }
+      }
+    }
+
+    const store = await savePilotStore(pilotStorePath, {
+      version: 1,
+      importedAt: now().toISOString(),
+      sourcePath: source.path,
+      config: imported.config,
+      unsupported: imported.unsupported,
+      statuses
+    });
+    return jsonResponse(importClashResponseSchema, {
+      importedNodeCount: store.config.nodes.length,
+      importedChainCount: store.config.chains.length,
+      unsupportedCount: store.unsupported.length,
+      unsupported: store.unsupported,
+      model: toPublicPilotModel(store)
+    });
+  });
+
+  app.post("/api/pilot/status/check", async (context) => {
+    const body = await parseJsonBody(context, checkPilotNodesRequestSchema);
+    const store = await loadPilotStore(pilotStorePath);
+    if (store === null) {
+      throw new HttpInputError("还没有导入机器，请先导入 Clash 配置");
+    }
+
+    const nodesById = new Map(store.config.nodes.map((node) => [node.id, node]));
+    let nodesToCheck = store.config.nodes;
+    if (body.nodeIds !== undefined) {
+      nodesToCheck = [];
+      for (const nodeId of body.nodeIds) {
+        const node = nodesById.get(nodeId);
+        if (node === undefined) {
+          throw new HttpInputError("请求检查的机器不在已导入的模型中");
+        }
+        nodesToCheck.push(node);
+      }
+    }
+    if (nodesToCheck.length === 0) {
+      throw new HttpInputError("已导入的模型中没有机器可检查");
+    }
+
+    const results = await probeNodes(clientFor(context), nodesToCheck.map((node) => node.name), {
+      testUrl: "http://www.gstatic.com/generate_204",
+      timeoutMs: body.timeoutMs,
+      concurrency: dependencies.probeConcurrency ?? 4,
+      ...(dependencies.probeExitIpFetcher === undefined ? {} : { exitIpFetcher: dependencies.probeExitIpFetcher }),
+      now
+    });
+    const resultsByName = new Map(results.map((result) => [result.name, result]));
+    const statuses: PilotStore["statuses"] = { ...store.statuses };
+    for (const node of nodesToCheck) {
+      const result = resultsByName.get(node.name);
+      if (result !== undefined) {
+        statuses[node.id] = result;
+      }
+    }
+
+    const saved = await savePilotStore(pilotStorePath, { ...store, statuses });
+    return jsonResponse(checkPilotNodesResponseSchema, {
+      results,
+      model: toPublicPilotModel(saved)
+    });
   });
 
   app.post("/api/pilot/compile", async (context) => {

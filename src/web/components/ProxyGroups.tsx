@@ -26,14 +26,14 @@ function measuredDelay(
   pending: ReadonlySet<string>
 ): string {
   if (pending.has(name)) {
-    return "testing";
+    return "测试中";
   }
   const measurement = measurements[name];
   if (measurement?.status === "success") {
-    return `${measurement.delay} ms`;
+    return `${measurement.delay} 毫秒`;
   }
   if (measurement?.status === "error") {
-    return "failed";
+    return "失败";
   }
   return formatLatency(proxy?.history);
 }
@@ -53,8 +53,8 @@ export function ProxyGroups({
 
   if (state.status === "loading" && state.data === null) {
     return (
-      <section className="panel-section" aria-label="Proxy groups">
-        <div className="panel-heading"><h2>Proxy groups</h2></div>
+      <section className="panel-section" aria-label="代理组">
+        <div className="panel-heading"><h2>代理组</h2></div>
         <div className="table-skeleton" />
       </section>
     );
@@ -62,22 +62,22 @@ export function ProxyGroups({
 
   if (groups.length === 0) {
     return (
-      <section className="panel-section" aria-label="Proxy groups">
-        <div className="panel-heading"><h2>Proxy groups</h2></div>
-        <div className="empty-inline">No proxy groups were returned by the controller.</div>
+      <section className="panel-section" aria-label="代理组">
+        <div className="panel-heading"><h2>代理组</h2></div>
+        <div className="empty-inline">控制器没有返回任何代理组。</div>
         {state.error === null ? null : <p className="inline-error">{state.error}</p>}
       </section>
     );
   }
 
   return (
-    <section className="panel-section" aria-label="Proxy groups">
+    <section className="panel-section" aria-label="代理组">
       <div className="panel-heading">
         <div>
-          <p className="section-kicker">Routing</p>
-          <h2>Proxy groups</h2>
+          <p className="section-kicker">路由</p>
+          <h2>代理组</h2>
         </div>
-        <span className="count-pill">{groups.length} groups</span>
+        <span className="count-pill">{groups.length} 个代理组</span>
       </div>
       {state.error === null ? null : <p className="inline-error">{state.error}</p>}
       <div className="proxy-groups">
@@ -89,9 +89,9 @@ export function ProxyGroups({
               <header>
                 <div>
                   <h3>{group.name}</h3>
-                  <p>{group.type} · {members.length} nodes</p>
+                  <p>{group.type} · {members.length} 个节点</p>
                 </div>
-                <span className={group.alive ? "state-pill state-ok" : "state-pill state-bad"}>{group.alive ? "alive" : "down"}</span>
+                <span className={group.alive ? "state-pill state-ok" : "state-pill state-bad"}>{group.alive ? "可用" : "不可用"}</span>
               </header>
               <div className="node-list">
                 {members.map((memberName) => {
@@ -106,11 +106,11 @@ export function ProxyGroups({
                         className="node-select"
                         disabled={!selectable || pending}
                         onClick={() => onSelect(group.name, memberName)}
-                        title={selectable ? `Select ${memberName}` : `${group.type} selects nodes automatically`}
+                        title={selectable ? `选择 ${memberName}` : `${group.type} 会自动选择节点`}
                       >
                         <span className="node-name">{memberName}</span>
                         <span className="node-meta">
-                          {pending ? "selecting" : measuredDelay(memberName, member, delayMeasurements, pendingDelayNames)}
+                          {pending ? "选择中" : measuredDelay(memberName, member, delayMeasurements, pendingDelayNames)}
                         </span>
                       </button>
                       <button
@@ -119,7 +119,7 @@ export function ProxyGroups({
                         disabled={pendingDelayNames.has(memberName)}
                         onClick={() => onTestDelay(memberName)}
                       >
-                        Test
+                        测试
                       </button>
                     </div>
                   );
