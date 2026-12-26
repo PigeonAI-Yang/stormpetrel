@@ -66,7 +66,9 @@ function importSpecifiers(source: string): string[] {
   const patterns = [
     /import\s+(?:type\s+)?[^"']*?from\s+["']([^"']+)["']/g,
     /import\s*["']([^"']+)["']/g,
-    /export\s+[^"']*?from\s+["']([^"']+)["']/g
+    /export\s+[^"']*?from\s+["']([^"']+)["']/g,
+    /import\s*\(\s*["']([^"']+)["']\s*\)/g,
+    /require\s*\(\s*["']([^"']+)["']\s*\)/g
   ];
   for (const pattern of patterns) {
     for (const match of source.matchAll(pattern)) {
@@ -111,6 +113,36 @@ export function checkImportBoundaries(files: readonly SourceFile[]): GuardViolat
           failures.push(violation("backend-frontend-boundary", normalized, "server code must not import frontend modules or React"));
         }
       }
+    }
+  }
+  return failures;
+}
+
+export function checkCorePurity(files: readonly SourceFile[]): GuardViolation[] {
+  const failures: GuardViolation[] = [];
+  const forbiddenNodeImports = ["node:fs", "node:child_process", "node:net", "node:http", "node:https"] as const;
+
+  for (const { file, source } of files) {
+    const normalized = file.replaceAll("\\", "/");
+    if (!normalized.startsWith("src/core/")) {
+      continue;
+    }
+
+    for (const specifier of importSpecifiers(source)) {
+      const forbiddenNodeImport = forbiddenNodeImports.some((forbidden) => specifier === forbidden || specifier.startsWith(`${forbidden}/`));
+      if (forbiddenNodeImport) {
+        failures.push(violation("core-purity", normalized, `src/core must stay pure; forbidden import ${specifier}`));
+      }
+      if (specifier === "hono" || specifier.startsWith("hono/") || specifier === "react" || specifier === "react-dom" || specifier.startsWith("react/")) {
+        failures.push(violation("core-purity", normalized, `src/core must not import server or UI framework module ${specifier}`));
+      }
+      if (specifier.includes("../server") || specifier.includes("/server/") || specifier.includes("../web") || specifier.includes("/web/")) {
+        failures.push(violation("core-purity", normalized, `src/core must not import server or web module ${specifier}`));
+      }
+    }
+
+    if (/\bfetch\s*\(/.test(source)) {
+      failures.push(violation("core-purity", normalized, "src/core must not call fetch; network access belongs outside the pure compiler"));
     }
   }
   return failures;
@@ -188,6 +220,7 @@ export function runGuard(root = process.cwd()): GuardViolation[] {
     ...checkServerEntry(readRequiredFile(root, "src/server/index.ts")),
     ...checkApiClientGuard(readRequiredFile(root, "src/server/app.ts")),
     ...checkImportBoundaries(sourceFiles),
+    ...checkCorePurity(sourceFiles),
     ...checkReactComponentSize(sourceFiles),
     ...checkFrontendDesignGates(readRequiredFile(root, "src/web/styles.css")),
     ...checkNoAlwaysOnAgentProse(root)

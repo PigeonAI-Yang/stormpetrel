@@ -20,8 +20,26 @@ import {
   pilotClientHeaderName,
   pilotClientHeaderValue
 } from "../shared/control-plane";
+import {
+  applyPilotRequestSchema,
+  applyResponseSchema,
+  compileResponseSchema,
+  pilotConfigSchema,
+  probeNodesRequestSchema,
+  probeNodesResponseSchema,
+  validateResponseSchema
+} from "../shared/pilot";
+import { compilePilotConfig, PilotConfigError } from "../core/compiler";
 import { HttpInputError, UpstreamError, errorMessage } from "./errors";
 import { MihomoClient, type FetchLike, type MihomoClientOptions } from "./mihomo";
+import { probeNodes, type ExitIpFetcher } from "./probe";
+import {
+  applyConfigYaml,
+  defaultPilotConfigPath,
+  validateConfigYaml,
+  type ConfigReloader,
+  type CoreTestRunner
+} from "./reload";
 import { targetFromHeaders, type ControllerTarget } from "./target";
 
 export interface AppDependencies {
@@ -29,6 +47,11 @@ export interface AppDependencies {
   readonly defaultBaseUrl?: string;
   readonly defaultSecret?: string;
   readonly now?: () => Date;
+  readonly pilotCoreTestRunner?: CoreTestRunner;
+  readonly pilotReloader?: ConfigReloader;
+  readonly pilotConfigPath?: string;
+  readonly probeExitIpFetcher?: ExitIpFetcher;
+  readonly probeConcurrency?: number;
 }
 
 function problemResponse(status: number, title: string, detail: string): Response {
@@ -116,6 +139,9 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     if (error instanceof HttpInputError) {
       return problemResponse(error.status, "invalid request", error.message);
     }
+    if (error instanceof PilotConfigError) {
+      return problemResponse(400, "invalid pilot config", error.issues.join("; "));
+    }
     if (error instanceof UpstreamError) {
       const status = error.upstreamStatus === 404 ? 404 : 502;
       return problemResponse(status, "mihomo upstream failure", error.message);
@@ -166,6 +192,46 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
       };
       return jsonResponse(healthResponseSchema, payload);
     }
+  });
+
+  app.post("/api/pilot/compile", async (context) => {
+    const config = await parseJsonBody(context, pilotConfigSchema);
+    return jsonResponse(compileResponseSchema, compilePilotConfig(config));
+  });
+
+  app.post("/api/pilot/validate", async (context) => {
+    const config = await parseJsonBody(context, pilotConfigSchema);
+    const compiled = compilePilotConfig(config);
+    const validation = await validateConfigYaml(compiled.yaml, {
+      ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner })
+    });
+    return jsonResponse(validateResponseSchema, validation);
+  });
+
+  app.post("/api/pilot/apply", async (context) => {
+    const body = await parseJsonBody(context, applyPilotRequestSchema);
+    const compiled = compilePilotConfig(body.config);
+    const targetPath = body.targetPath ?? dependencies.pilotConfigPath ?? defaultPilotConfigPath();
+    const reloader = dependencies.pilotReloader ?? (async (configPath: string) => {
+      await clientFor(context).reloadConfig(configPath, true);
+    });
+    const applied = await applyConfigYaml(compiled.yaml, targetPath, {
+      ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner }),
+      reloader
+    });
+    return jsonResponse(applyResponseSchema, applied);
+  });
+
+  app.post("/api/pilot/probe", async (context) => {
+    const body = await parseJsonBody(context, probeNodesRequestSchema);
+    const results = await probeNodes(clientFor(context), body.names, {
+      testUrl: body.url,
+      timeoutMs: body.timeoutMs,
+      concurrency: dependencies.probeConcurrency ?? 4,
+      ...(dependencies.probeExitIpFetcher === undefined ? {} : { exitIpFetcher: dependencies.probeExitIpFetcher }),
+      now
+    });
+    return jsonResponse(probeNodesResponseSchema, { results });
   });
 
   app.get("/api/overview", async (context) => {

@@ -271,4 +271,12 @@ export class MihomoClient {
   public async updateMode(mode: Mode): Promise<void> {
     await this.request("/configs", { method: "PATCH", body: { mode } });
   }
+
+  public async reloadConfig(configPath: string, force = true): Promise<void> {
+    await this.request("/configs", {
+      method: "PUT",
+      query: { force: force ? "true" : "false" },
+      body: { path: configPath }
+    });
+  }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  checkCorePurity,
   checkFrontendDesignGates,
   checkImportBoundaries,
   checkReactComponentSize,
@@ -38,6 +39,44 @@ describe("executable architecture guard", () => {
       {
         file: "src/web/components/Overview.tsx",
         source: 'import type { OverviewResponse } from "../../shared/control-plane";\nexport function Overview() { return null; }'
+      }
+    ])).toEqual([]);
+  });
+
+  test("fails core modules that import filesystem, process, network, server, or UI boundaries", () => {
+    const failures = checkCorePurity([
+      {
+        file: "src/core/compiler.ts",
+        source: [
+          'import fs from "node:fs";',
+          'import { spawn } from "node:child_process";',
+          'import net from "node:net";',
+          'import http from "node:http";',
+          'import https from "node:https";',
+          'import { Hono } from "hono";',
+          'import React from "react";',
+          'import { createApp } from "../server/app";',
+          'import App from "../web/App";',
+          'const dynamicFs = await import("node:fs/promises");',
+          'fetch("http://127.0.0.1");',
+          "export const value = [fs, spawn, net, http, https, Hono, React, createApp, App, dynamicFs];"
+        ].join("\n")
+      }
+    ]);
+
+    expect(failures.length).toBeGreaterThanOrEqual(10);
+    expect(failures.every((failure) => failure.rule === "core-purity")).toBe(true);
+  });
+
+  test("passes a pure core module that imports only shared contracts and data libraries", () => {
+    expect(checkCorePurity([
+      {
+        file: "src/core/compiler.ts",
+        source: 'import { stringify } from "yaml";\nimport { pilotConfigSchema } from "../shared/pilot";\nexport const compile = () => stringify({ ok: pilotConfigSchema !== null });'
+      },
+      {
+        file: "src/server/reload.ts",
+        source: 'import fs from "node:fs";\nfetch("http://127.0.0.1");'
       }
     ])).toEqual([]);
   });
