@@ -49,7 +49,7 @@ bun run desktop:build
 ```
 
 - 开发模式会先构建前端和本机控制服务 sidecar，再启动 Vite 热更新界面；桌面窗口加载 `http://127.0.0.1:5173`。
-- 发布构建会把 `dist/web` 作为应用资源，并把由 `bun build --compile` 生成的 `stormpetrel-server` sidecar 打进桌面应用；窗口加载 `http://127.0.0.1:8787`。
+- 发布构建会把 `dist/web` 作为应用资源，并把由 Cargo release 构建的纯 Rust `stormpetrel-server` sidecar 打进桌面应用；窗口加载 `http://127.0.0.1:8787`。
 - 桌面启动时优先复用已在 `127.0.0.1:8787` 响应的 Stormpetrel 控制服务；没有可用服务时才启动随应用携带的 sidecar，退出桌面应用时也只停止自己启动的这个进程。
 - 关闭窗口会隐藏到系统托盘。左键单击托盘图标切换窗口显示，右键菜单提供“打开面板”“隐藏到托盘”和“退出 Stormpetrel”。重复启动会恢复到已有的单一实例。
 - `src-tauri/binaries/`、`src-tauri/target/` 是本地生成物，不进入版本库。
