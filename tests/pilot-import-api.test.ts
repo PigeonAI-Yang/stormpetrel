@@ -133,8 +133,10 @@ describe("pilot import, public model, and node status API", () => {
     expect(payload.model.config.chains[0]?.name).toBe("落地机器（原链路）");
 
     const persisted = await readFile(storePath, "utf8");
-    expect(persisted).toContain("fixture-node-password");
-    expect(persisted).toContain("fixture-controller-secret");
+    for (const credential of ["fixture-controller-secret", "fixture-node-password", "fixture-relay-password", "fixture-node-uuid"]) {
+      expect(persisted).not.toContain(credential);
+    }
+    expect(persisted).toContain("stormpetrel-enc:v1");
     expect(harness.resolverCalls).toEqual([null]);
 
     const modelResponse = await harness.api("/api/pilot/model");
