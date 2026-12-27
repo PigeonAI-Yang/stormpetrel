@@ -1,0 +1,113 @@
+{
+  "config": {
+    "nodes": [
+      {
+        "id": "direct-main",
+        "name": "Direct Main",
+        "type": "ss",
+        "server": "direct.example.com",
+        "port": 1443,
+        "role": "direct",
+        "enabled": true,
+        "rawConfig": {
+          "cipher": "aes-128-gcm",
+          "password": "direct-password"
+        }
+      },
+      {
+        "id": "relay-edge",
+        "name": "Relay Edge",
+        "type": "ss",
+        "server": "relay.example.com",
+        "port": 2443,
+        "role": "relay",
+        "enabled": true,
+        "rawConfig": {
+          "cipher": "aes-128-gcm",
+          "password": "relay-password"
+        }
+      },
+      {
+        "id": "landing-exit",
+        "name": "Landing Exit",
+        "type": "vless",
+        "server": "landing.example.com",
+        "port": 3443,
+        "role": "landing",
+        "enabled": true,
+        "rawConfig": {
+          "uuid": "12345678-1234-4234-8234-123456789abc",
+          "network": "tcp"
+        }
+      }
+    ],
+    "chains": [
+      {
+        "id": "chain-main",
+        "name": "Chain Main",
+        "relayNodeId": "relay-edge",
+        "landingNodeId": "landing-exit",
+        "enabled": true
+      }
+    ],
+    "aiLock": {
+      "enabled": true,
+      "targetId": "chain-main",
+      "domains": [
+        "openai.com",
+        "chatgpt.com",
+        "oaistatic.com",
+        "oaiusercontent.com",
+        "anthropic.com",
+        "claude.ai"
+      ],
+      "circuitBreaker": "REJECT",
+      "pinnedExitIp": null,
+      "pinnedExitCountry": null,
+      "pinnedAt": null,
+      "driftedExitIp": null,
+      "driftedExitCountry": null,
+      "driftDetectedAt": null
+    },
+    "dailyFailover": {
+      "primaryId": "direct-main",
+      "backupIds": [
+        "chain-main"
+      ],
+      "healthCheckUrl": "http://www.gstatic.com/generate_204",
+      "intervalSec": 60,
+      "toleranceMs": 120
+    },
+    "baseConfig": {
+      "mixed-port": 7897,
+      "external-controller": "127.0.0.1:9090",
+      "proxies": [
+        {
+          "name": "stale"
+        }
+      ],
+      "proxy-groups": [
+        {
+          "name": "stale"
+        }
+      ],
+      "rules": [
+        "MATCH,REJECT"
+      ],
+      "tun": {
+        "enable": true,
+        "stack": "stale-should-be-managed"
+      }
+    }
+  },
+  "tun": {
+    "enabled": true,
+    "stack": "system",
+    "autoRoute": true,
+    "autoDetectInterface": true,
+    "strictRoute": false,
+    "dnsHijack": [
+      "any:53"
+    ]
+  }
+}

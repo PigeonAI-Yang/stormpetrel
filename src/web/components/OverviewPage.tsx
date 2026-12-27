@@ -88,6 +88,14 @@ export function OverviewPage({
               <dd>{controller?.connected === true ? `已连接 · ${controller.mode}` : "未连接"}</dd>
             </div>
             <div>
+              <dt>后台模式</dt>
+              <dd>{runtime?.serviceMode === "managed-sidecar" ? "本地随行后台" : "Windows 常驻服务"}</dd>
+            </div>
+            <div>
+              <dt>TUN 接管</dt>
+              <dd>{runtime?.settings.tun.enabled === true ? "已开启" : "默认关闭"}</dd>
+            </div>
+            <div>
               <dt>当前默认出口</dt>
               <dd>{primaryTarget}</dd>
             </div>

@@ -5,9 +5,12 @@ import {
   compileResponseSchema,
   pilotConfigSchema,
   type CompileResponse,
+  pilotTunSettingsSchema,
   type PilotChain,
   type PilotConfig,
-  type PilotNode
+  type PilotNode,
+  type PilotTunSettings,
+  type PilotTunSettingsInput
 } from "../shared/pilot";
 
 export const aiLockGroupName = "AI-LOCK";
@@ -17,7 +20,7 @@ export const exitIpProbeGroupName = "STORM-PETREL-PROBE";
 export const exitIpProbeHost = "ipapi.co";
 export const exitIpProbeRule = `DOMAIN-SUFFIX,${exitIpProbeHost},${exitIpProbeGroupName}`;
 
-const managedConfigKeys = new Set(["proxies", "proxy-groups", "rules"]);
+const managedConfigKeys = new Set(["proxies", "proxy-groups", "rules", "tun"]);
 const reservedProxyNames = new Set([
   aiLockGroupName,
   dailyAutoGroupName,
@@ -273,8 +276,32 @@ function parsePilotConfig(input: unknown): PilotConfig {
   return parsed.data;
 }
 
-export function compilePilotConfig(input: unknown): CompileResponse {
+export interface CompilePilotOptions {
+  readonly tun?: PilotTunSettingsInput;
+}
+
+function tunConfig(tun: PilotTunSettings): Record<string, unknown> {
+  return {
+    "auto-detect-interface": tun.autoDetectInterface,
+    "auto-route": tun.autoRoute,
+    "dns-hijack": [...tun.dnsHijack],
+    enable: tun.enabled,
+    stack: tun.stack,
+    "strict-route": tun.strictRoute
+  };
+}
+
+function fallbackTunDnsConfig(): Record<string, unknown> {
+  return {
+    "enhanced-mode": "fake-ip",
+    enable: true,
+    nameserver: ["223.5.5.5", "119.29.29.29"]
+  };
+}
+
+export function compilePilotConfig(input: unknown, options: CompilePilotOptions = {}): CompileResponse {
   const config = parsePilotConfig(input);
+  const tun = pilotTunSettingsSchema.parse(options.tun ?? {});
   const errors = validateReferences(config);
   if (errors.length > 0) {
     throw new PilotConfigError(errors);
@@ -358,6 +385,12 @@ export function compilePilotConfig(input: unknown): CompileResponse {
     if (!managedConfigKeys.has(key)) {
       compiledConfig[key] = stabilizeJson(config.baseConfig[key]);
     }
+  }
+  if (tun.enabled) {
+    if (compiledConfig.dns === undefined) {
+      compiledConfig.dns = fallbackTunDnsConfig();
+    }
+    compiledConfig.tun = tunConfig(tun);
   }
   compiledConfig.proxies = proxies.map((proxy) => stabilizeJson(proxy));
   compiledConfig["proxy-groups"] = proxyGroups.map((group) => stabilizeJson(group));

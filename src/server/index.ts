@@ -1,6 +1,7 @@
 import { serveStatic } from "@hono/bun";
 import path from "node:path";
 import { createApp } from "./app";
+import { defaultControlPlaneTokenPath, loadOrCreateControlToken } from "./control-plane-token";
 import { defaultPilotStorePath } from "./pilot-store";
 import { PilotRuntimeService } from "./runtime";
 
@@ -12,9 +13,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const pilotStorePath = process.env.STORMPETREL_PILOT_STORE ?? defaultPilotStorePath();
 const pilotConfigPath = process.env.STORMPETREL_PILOT_CONFIG;
 const runtimeService = new PilotRuntimeService({ pilotStorePath });
+const controlToken = loadOrCreateControlToken(defaultControlPlaneTokenPath(pilotStorePath));
 const app = createApp({
   runtimeService,
   pilotStorePath,
+  controlToken,
   ...(pilotConfigPath === undefined ? {} : { pilotConfigPath })
 });
 const webRoot = process.env.STORMPETREL_WEB_ROOT ?? "dist/web";

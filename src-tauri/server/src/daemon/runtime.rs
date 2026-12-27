@@ -1,8 +1,8 @@
-use crate::daemon::compiler::compile_pilot_config;
+use crate::daemon::compiler::{compile_pilot_config_with_tun, validate_pilot_tun_settings};
 use crate::daemon::core_installer::ensure_mihomo_core_executable;
 use crate::daemon::model::{
-    ClashVergeDetection, PilotRuntimeResponse, PilotRuntimeSettings, PilotRuntimeSettingsResponse,
-    RollbackExecution, UpdatePilotRuntimeSettingsRequest,
+    ClashVergeDetection, LayerServiceMode, PilotRuntimeResponse, PilotRuntimeSettings,
+    PilotRuntimeSettingsResponse, RollbackExecution, UpdatePilotRuntimeSettingsRequest,
 };
 use crate::daemon::store::{load_pilot_store, load_runtime_settings, save_runtime_settings};
 use crate::daemon::supervisor::MihomoKernelSupervisor;
@@ -32,7 +32,7 @@ fn hidden_command(program: &str) -> Command {
     command
 }
 
-fn execute_command(program: &str, args: &[&str]) -> (Option<i32>, String, String, Option<String>) {
+pub fn execute_command(program: &str, args: &[&str]) -> (Option<i32>, String, String, Option<String>) {
     match hidden_command(program).args(args).output() {
         Ok(output) => (
             output.status.code(),
@@ -378,6 +378,15 @@ pub fn managed_core_path_is_externally_provided() -> bool {
         || std::env::var("MIHOMO_CORE_PATH").is_ok_and(|value| !value.is_empty())
 }
 
+
+pub fn layer_service_mode_from_env() -> LayerServiceMode {
+    if std::env::var("STORMPETREL_LAYER_MODE").is_ok_and(|value| value == "managed-sidecar") {
+        LayerServiceMode::ManagedSidecar
+    } else {
+        LayerServiceMode::AttachedService
+    }
+}
+
 #[derive(Clone)]
 pub struct PilotRuntimeService {
     settings_path: PathBuf,
@@ -421,8 +430,8 @@ impl PilotRuntimeService {
                 .settings_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(settings) = *cache {
-                return Ok(settings);
+            if let Some(settings) = cache.as_ref() {
+                return Ok(settings.clone());
             }
         }
         let settings = load_runtime_settings(&self.settings_path)?;
@@ -430,7 +439,7 @@ impl PilotRuntimeService {
             .settings_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *cache = Some(settings);
+        *cache = Some(settings.clone());
         Ok(settings)
     }
 
@@ -448,8 +457,9 @@ impl PilotRuntimeService {
         }
         if let Some(store_path) = &self.pilot_store_path {
             if let Some(store) = load_pilot_store(store_path)? {
-                let compiled =
-                    compile_pilot_config(&store.config).map_err(|error| error.to_string())?;
+                let settings = self.get_settings()?;
+                let compiled = compile_pilot_config_with_tun(&store.config, &settings.tun)
+                    .map_err(|error| error.to_string())?;
                 self.kernel_supervisor.apply_config(&compiled.yaml).await;
                 return Ok(());
             }
@@ -468,12 +478,21 @@ impl PilotRuntimeService {
             managed_mode: input.managed_mode.unwrap_or(current.managed_mode),
             windows_autostart: input.windows_autostart.unwrap_or(current.windows_autostart),
             system_proxy: input.system_proxy.unwrap_or(current.system_proxy),
+            tun: input.tun.clone().unwrap_or_else(|| current.tun.clone()),
         };
         if current.managed_mode && !next.managed_mode {
             next.system_proxy = false;
+            next.tun.enabled = false;
         }
         if next.system_proxy && !next.managed_mode {
             return Err("请先开启托管内核模式，再启用 Windows 系统代理".to_string());
+        }
+        if next.tun.enabled && !next.managed_mode {
+            return Err("请先开启托管内核模式，再启用 TUN 接管".to_string());
+        }
+        let tun_errors = validate_pilot_tun_settings(&next.tun);
+        if !tun_errors.is_empty() {
+            return Err(format!("TUN 设置不符合受支持的范围：{}", tun_errors.join("；")));
         }
 
         if next.managed_mode != current.managed_mode {
@@ -497,6 +516,16 @@ impl PilotRuntimeService {
         }
         if next.windows_autostart != current.windows_autostart {
             self.autostart.set_enabled(next.windows_autostart)?;
+        }
+        let tun_changed = next.tun != current.tun;
+        if tun_changed && next.managed_mode {
+            if let Some(store_path) = &self.pilot_store_path {
+                if let Some(store) = load_pilot_store(store_path)? {
+                    let compiled = compile_pilot_config_with_tun(&store.config, &next.tun)
+                        .map_err(|error| error.to_string())?;
+                    self.kernel_supervisor.apply_config(&compiled.yaml).await;
+                }
+            }
         }
         let saved = save_runtime_settings(&self.settings_path, next)?;
         let mut cache = self
@@ -555,6 +584,7 @@ impl PilotRuntimeService {
         }
         Ok(PilotRuntimeResponse {
             generated_at: now_iso(),
+            service_mode: layer_service_mode_from_env(),
             settings,
             clash_verge,
             supervisor,

@@ -1,6 +1,6 @@
 use crate::daemon::model::{
     ai_lock_has_exit_ip_drift, CompileResponse, PilotChain, PilotConfig, PilotDiagnostic,
-    PilotNode, AI_EXIT_IP_DRIFT_MESSAGE, AI_LOCK_GROUP_NAME, DAILY_AUTO_GROUP_NAME,
+    PilotNode, PilotTunSettings, AI_EXIT_IP_DRIFT_MESSAGE, AI_LOCK_GROUP_NAME, DAILY_AUTO_GROUP_NAME,
     EXIT_IP_PROBE_GROUP_NAME, EXIT_IP_PROBE_RULE, PROXY_GROUP_NAME,
 };
 use crate::daemon::yamlutil::{emit_yaml, stabilize_json};
@@ -456,8 +456,71 @@ fn compile_chain_proxy(
     Value::Object(proxy)
 }
 
+pub fn validate_pilot_tun_settings(tun: &PilotTunSettings) -> Vec<String> {
+    let mut errors = Vec::new();
+    if !matches!(tun.stack.as_str(), "system" | "gvisor" | "mixed") {
+        errors.push(format!("tun stack must be one of system, gvisor, mixed; got {}", tun.stack));
+    }
+    if tun.dns_hijack.is_empty() || tun.dns_hijack.len() > 16 {
+        errors.push("tun dnsHijack must contain between 1 and 16 entries".to_string());
+    }
+    for entry in &tun.dns_hijack {
+        if entry.trim().is_empty() || entry.len() > 128 {
+            errors.push("tun dnsHijack entries must be non-empty and at most 128 characters".to_string());
+        }
+    }
+    errors
+}
+
+fn tun_config_json(tun: &PilotTunSettings) -> Value {
+    let mut object = Map::new();
+    object.insert(
+        "auto-detect-interface".to_string(),
+        Value::Bool(tun.auto_detect_interface),
+    );
+    object.insert("auto-route".to_string(), Value::Bool(tun.auto_route));
+    object.insert(
+        "dns-hijack".to_string(),
+        Value::Array(
+            tun.dns_hijack
+                .iter()
+                .map(|entry| Value::String(entry.clone()))
+                .collect(),
+        ),
+    );
+    object.insert("enable".to_string(), Value::Bool(tun.enabled));
+    object.insert("stack".to_string(), Value::String(tun.stack.clone()));
+    object.insert("strict-route".to_string(), Value::Bool(tun.strict_route));
+    Value::Object(object)
+}
+
+fn fallback_tun_dns_json() -> Value {
+    let mut object = Map::new();
+    object.insert(
+        "enhanced-mode".to_string(),
+        Value::String("fake-ip".to_string()),
+    );
+    object.insert("enable".to_string(), Value::Bool(true));
+    object.insert(
+        "nameserver".to_string(),
+        Value::Array(vec![
+            Value::String("223.5.5.5".to_string()),
+            Value::String("119.29.29.29".to_string()),
+        ]),
+    );
+    Value::Object(object)
+}
+
 pub fn compile_pilot_config(config: &PilotConfig) -> Result<CompileResponse, PilotConfigError> {
-    let errors = validate_references(config);
+    compile_pilot_config_with_tun(config, &PilotTunSettings::default())
+}
+
+pub fn compile_pilot_config_with_tun(
+    config: &PilotConfig,
+    tun: &PilotTunSettings,
+) -> Result<CompileResponse, PilotConfigError> {
+    let mut errors = validate_references(config);
+    errors.extend(validate_pilot_tun_settings(tun));
     if !errors.is_empty() {
         return Err(PilotConfigError { issues: errors });
     }
@@ -622,12 +685,18 @@ pub fn compile_pilot_config(config: &PilotConfig) -> Result<CompileResponse, Pil
         let mut keys = base.keys().cloned().collect::<Vec<_>>();
         keys.sort();
         for key in keys {
-            if !matches!(key.as_str(), "proxies" | "proxy-groups" | "rules") {
+            if !matches!(key.as_str(), "proxies" | "proxy-groups" | "rules" | "tun") {
                 if let Some(value) = base.get(&key) {
                     compiled.insert(key, value.clone());
                 }
             }
         }
+    }
+    if tun.enabled {
+        if !compiled.contains_key("dns") {
+            compiled.insert("dns".to_string(), fallback_tun_dns_json());
+        }
+        compiled.insert("tun".to_string(), tun_config_json(tun));
     }
     compiled.insert(
         "proxies".to_string(),

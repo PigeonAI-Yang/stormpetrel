@@ -439,7 +439,44 @@ pub struct ClashVergeDetection {
     pub notice: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+fn default_tun_stack() -> String {
+    "system".to_string()
+}
+
+fn default_dns_hijack() -> Vec<String> {
+    vec!["any:53".to_string()]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PilotTunSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_tun_stack")]
+    pub stack: String,
+    #[serde(rename = "autoRoute", default = "default_true")]
+    pub auto_route: bool,
+    #[serde(rename = "autoDetectInterface", default = "default_true")]
+    pub auto_detect_interface: bool,
+    #[serde(rename = "strictRoute", default)]
+    pub strict_route: bool,
+    #[serde(rename = "dnsHijack", default = "default_dns_hijack")]
+    pub dns_hijack: Vec<String>,
+}
+
+impl Default for PilotTunSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            stack: default_tun_stack(),
+            auto_route: true,
+            auto_detect_interface: true,
+            strict_route: false,
+            dns_hijack: default_dns_hijack(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PilotRuntimeSettings {
     #[serde(default)]
     #[serde(rename = "managedMode")]
@@ -450,6 +487,8 @@ pub struct PilotRuntimeSettings {
     #[serde(default)]
     #[serde(rename = "systemProxy")]
     pub system_proxy: bool,
+    #[serde(default)]
+    pub tun: PilotTunSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -468,10 +507,19 @@ pub struct RuntimeProxyGroup {
     pub alive: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayerServiceMode {
+    AttachedService,
+    ManagedSidecar,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PilotRuntimeResponse {
     #[serde(rename = "generatedAt")]
     pub generated_at: String,
+    #[serde(rename = "serviceMode")]
+    pub service_mode: LayerServiceMode,
     pub settings: PilotRuntimeSettings,
     #[serde(rename = "clashVerge")]
     pub clash_verge: ClashVergeDetection,
@@ -499,6 +547,76 @@ pub struct RollbackAvailabilityResponse {
     pub backup_path: Option<String>,
     #[serde(rename = "updatedAt")]
     pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CutoverPhase {
+    Idle,
+    Preflight,
+    BackingUp,
+    StoppingClashVerge,
+    ApplyingTun,
+    SelfChecking,
+    AwaitingConfirmation,
+    Committing,
+    Committed,
+    RollingBack,
+    RolledBack,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CutoverAuditEntry {
+    pub at: String,
+    pub step: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CutoverSelfCheck {
+    #[serde(rename = "kernelHealthy")]
+    pub kernel_healthy: bool,
+    #[serde(rename = "controllerReachable")]
+    pub controller_reachable: bool,
+    #[serde(rename = "exitIpProbe")]
+    pub exit_ip_probe: bool,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CutoverStatus {
+    pub phase: CutoverPhase,
+    pub running: bool,
+    #[serde(rename = "startedAt")]
+    pub started_at: Option<String>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+    #[serde(rename = "confirmationDeadlineAt")]
+    pub confirmation_deadline_at: Option<String>,
+    #[serde(rename = "backupDir")]
+    pub backup_dir: Option<String>,
+    #[serde(rename = "timeoutSec")]
+    pub timeout_sec: u64,
+    #[serde(rename = "autoConfirm")]
+    pub auto_confirm: bool,
+    #[serde(rename = "failureReason")]
+    pub failure_reason: Option<String>,
+    #[serde(rename = "selfCheck")]
+    pub self_check: Option<CutoverSelfCheck>,
+    pub audit: Vec<CutoverAuditEntry>,
+}
+
+fn default_cutover_timeout() -> u64 {
+    30
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StartCutoverRequest {
+    #[serde(rename = "timeoutSec", default = "default_cutover_timeout")]
+    pub timeout_sec: u64,
+    #[serde(rename = "autoConfirm", default)]
+    pub auto_confirm: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -580,6 +698,7 @@ pub struct UpdatePilotRuntimeSettingsRequest {
     pub windows_autostart: Option<bool>,
     #[serde(rename = "systemProxy")]
     pub system_proxy: Option<bool>,
+    pub tun: Option<PilotTunSettings>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

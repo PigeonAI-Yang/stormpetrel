@@ -21,7 +21,8 @@ import {
   type RulesResponse,
   type DelayResponse,
   pilotClientHeaderName,
-  pilotClientHeaderValue
+  pilotClientHeaderValue,
+  pilotControlTokenHeaderName
 } from "../shared/control-plane";
 import {
   applyPilotRequestSchema,
@@ -31,6 +32,7 @@ import {
   checkPilotNodesResponseSchema,
   compileResponseSchema,
   createPilotChainRequestSchema,
+  cutoverStatusSchema,
   importClashRequestSchema,
   importClashResponseSchema,
   nodeMutationResponseSchema,
@@ -44,6 +46,7 @@ import {
   rollbackAvailabilityResponseSchema,
   rollbackPilotRequestSchema,
   rollbackPilotResponseSchema,
+  startCutoverRequestSchema,
   updateAiLockRequestSchema,
   updateDailyFailoverRequestSchema,
   updatePilotChainRequestSchema,
@@ -58,6 +61,7 @@ import {
 } from "../shared/pilot";
 import { compilePilotConfig, PilotConfigError } from "../core/compiler";
 import { createPilotPreview } from "./preview";
+import { PilotCutoverService } from "./cutover";
 import { ClashImportFormatError, importClashProfile } from "../core/import-clash";
 import { resolveClashProfile, type ClashProfileResolver } from "./clash-profile";
 import { HttpInputError, UpstreamError, errorMessage } from "./errors";
@@ -76,6 +80,12 @@ import {
 } from "./reload";
 import { targetFromHeaders, type ControllerTarget } from "./target";
 import { PilotRuntimeService } from "./runtime";
+import {
+  controlTokenFromEnv,
+  defaultControlPlaneTokenPath,
+  loadOrCreateControlToken,
+  tokenMatches
+} from "./control-plane-token";
 
 export interface AppDependencies {
   readonly fetcher?: FetchLike;
@@ -90,6 +100,9 @@ export interface AppDependencies {
   readonly pilotStorePath?: string;
   readonly clashProfileResolver?: ClashProfileResolver;
   readonly runtimeService?: PilotRuntimeService;
+  readonly controlToken?: string;
+  readonly controlTokenPath?: string;
+  readonly cutoverService?: PilotCutoverService;
 }
 
 function problemResponse(status: number, title: string, detail: string): Response {
@@ -159,6 +172,25 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
   const pilotStorePath = dependencies.pilotStorePath ?? defaultPilotStorePath();
   const clashProfileResolver = dependencies.clashProfileResolver ?? resolveClashProfile;
   const runtimeService = dependencies.runtimeService ?? new PilotRuntimeService({ pilotStorePath });
+  const cutoverService = dependencies.cutoverService ?? new PilotCutoverService({
+    runtimeService,
+    pilotStorePath,
+    ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner })
+  });
+  let controlTokenPromise: Promise<string> | undefined;
+  function controlPlaneToken(): Promise<string> {
+    if (dependencies.controlToken !== undefined) {
+      return Promise.resolve(dependencies.controlToken);
+    }
+    controlTokenPromise ??= Promise.resolve().then(() => {
+      const fromEnvironment = controlTokenFromEnv();
+      if (fromEnvironment !== null) {
+        return fromEnvironment;
+      }
+      return loadOrCreateControlToken(dependencies.controlTokenPath ?? defaultControlPlaneTokenPath(pilotStorePath));
+    });
+    return controlTokenPromise;
+  }
 
   async function targetFor(context: Context): Promise<ControllerTarget> {
     const managedTarget = await runtimeService.managedTarget();
@@ -366,8 +398,41 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     return undefined;
   });
 
-  app.get("/api/desktop/ping", () => {
+
+  async function cutoverResult(action: () => Promise<unknown>): Promise<unknown> {
+    try {
+      return await action();
+    } catch (error) {
+      throw new HttpInputError(errorMessage(error));
+    }
+  }
+
+  app.get("/api/desktop/ping", async (context) => {
+    const expectedToken = await controlPlaneToken();
+    if (!tokenMatches(expectedToken, context.req.header(pilotControlTokenHeaderName))) {
+      return problemResponse(403, "untrusted loopback client", "桌面控制面探测必须携带本机控制令牌");
+    }
     return jsonResponse(desktopPingResponseSchema, { application: "stormpetrel", protocol: 1 });
+  });
+
+  app.get("/api/cutover/status", () => {
+    return jsonResponse(cutoverStatusSchema, cutoverService.getStatus());
+  });
+
+  app.post("/api/cutover/start", async (context) => {
+    const input = await parseJsonBody(context, startCutoverRequestSchema);
+    const status = await cutoverResult(() => cutoverService.start(input));
+    return jsonResponse(cutoverStatusSchema, status);
+  });
+
+  app.post("/api/cutover/confirm", async () => {
+    const status = await cutoverResult(() => cutoverService.confirm());
+    return jsonResponse(cutoverStatusSchema, status);
+  });
+
+  app.post("/api/cutover/rollback", async () => {
+    const status = await cutoverResult(() => cutoverService.rollback());
+    return jsonResponse(cutoverStatusSchema, status);
   });
 
   app.get("/api/pilot/runtime", async (context) => {
@@ -672,7 +737,7 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
 
     const saved = await savePilotStore(pilotStorePath, { ...store, config, statuses });
     if (driftRoutingChanged && (await runtimeService.managedTarget()) !== null) {
-      await runtimeService.applyManagedConfig(compilePilotConfig(saved.config).yaml);
+      await runtimeService.applyManagedConfig(compilePilotConfig(saved.config, { tun: (await runtimeService.getSettings()).tun }).yaml);
     }
     return jsonResponse(checkPilotNodesResponseSchema, {
       results,
@@ -707,7 +772,8 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     const baselineYaml = await readConfigIfExists(baselinePath);
     const preview = await createPilotPreview(config, {
       ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner }),
-      baselineYaml
+      baselineYaml,
+      tun: (await runtimeService.getSettings()).tun
     });
     return jsonResponse(pilotPreviewResponseSchema, preview);
   });
@@ -761,12 +827,12 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
 
   app.post("/api/pilot/compile", async (context) => {
     const config = await parseJsonBody(context, pilotConfigSchema);
-    return jsonResponse(compileResponseSchema, compilePilotConfig(config));
+    return jsonResponse(compileResponseSchema, compilePilotConfig(config, { tun: (await runtimeService.getSettings()).tun }));
   });
 
   app.post("/api/pilot/validate", async (context) => {
     const config = await parseJsonBody(context, pilotConfigSchema);
-    const compiled = compilePilotConfig(config);
+    const compiled = compilePilotConfig(config, { tun: (await runtimeService.getSettings()).tun });
     const validation = await validateConfigYaml(compiled.yaml, {
       ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner })
     });
@@ -776,7 +842,7 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
   app.post("/api/pilot/apply", async (context) => {
     const body = await parseJsonBody(context, applyPilotRequestSchema);
     const config = body.config ?? (await requirePilotStore()).config;
-    const compiled = compilePilotConfig(config);
+    const compiled = compilePilotConfig(config, { tun: (await runtimeService.getSettings()).tun });
     if ((await runtimeService.managedTarget()) !== null) {
       const applied = await runtimeService.applyManagedConfig(compiled.yaml);
       return jsonResponse(applyResponseSchema, applied);

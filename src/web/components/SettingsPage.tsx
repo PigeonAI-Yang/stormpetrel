@@ -6,6 +6,7 @@ import type { QueryResult } from "../hooks";
 import { AdvancedView } from "./AdvancedView";
 import { RuntimeStatusPanel } from "./RuntimeStatusPanel";
 import { SettingsPanel } from "./SettingsPanel";
+import { TunCutoverPanel } from "./TunCutoverPanel";
 
 interface SettingsPageProps {
   readonly client: PilotClient;
@@ -26,6 +27,11 @@ export function SettingsPage({ client, initialSettings, runtimeState, onSave, on
         onSaveRuntime={onSaveRuntime}
       />
       <RuntimeStatusPanel state={runtimeState} />
+      <TunCutoverPanel
+        client={client}
+        runtime={runtimeState.data}
+        onSaveRuntime={onSaveRuntime}
+      />
       <section className="panel-section advanced-section" aria-labelledby="advanced-title">
         <div className="panel-heading advanced-heading">
           <div>

@@ -421,10 +421,26 @@ export const clashVergeDetectionSchema = z.object({
 });
 export type ClashVergeDetection = z.infer<typeof clashVergeDetectionSchema>;
 
+export const pilotTunSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  stack: z.enum(["system", "gvisor", "mixed"]).default("system"),
+  autoRoute: z.boolean().default(true),
+  autoDetectInterface: z.boolean().default(true),
+  strictRoute: z.boolean().default(false),
+  dnsHijack: z.array(z.string().trim().min(1).max(128)).min(1).max(16).default(["any:53"])
+});
+export type PilotTunSettings = z.output<typeof pilotTunSettingsSchema>;
+export type PilotTunSettingsInput = z.input<typeof pilotTunSettingsSchema>;
+
+export function defaultPilotTunSettings(): PilotTunSettings {
+  return pilotTunSettingsSchema.parse({});
+}
+
 export const pilotRuntimeSettingsSchema = z.object({
   managedMode: z.boolean().default(false),
   windowsAutostart: z.boolean().default(false),
-  systemProxy: z.boolean().default(false)
+  systemProxy: z.boolean().default(false),
+  tun: pilotTunSettingsSchema.default(() => defaultPilotTunSettings())
 });
 export type PilotRuntimeSettings = z.output<typeof pilotRuntimeSettingsSchema>;
 export type PilotRuntimeSettingsInput = z.input<typeof pilotRuntimeSettingsSchema>;
@@ -439,7 +455,8 @@ export type PilotRuntimeSettingsResponse = z.infer<typeof pilotRuntimeSettingsRe
 export const updatePilotRuntimeSettingsRequestSchema = z.object({
   managedMode: z.boolean().optional(),
   windowsAutostart: z.boolean().optional(),
-  systemProxy: z.boolean().optional()
+  systemProxy: z.boolean().optional(),
+  tun: pilotTunSettingsSchema.optional()
 }).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
   message: "at least one runtime setting must be provided"
 });
@@ -452,8 +469,12 @@ export const runtimeProxyGroupSchema = z.object({
 });
 export type RuntimeProxyGroup = z.infer<typeof runtimeProxyGroupSchema>;
 
+export const layerServiceModeSchema = z.enum(["attached-service", "managed-sidecar"]);
+export type LayerServiceMode = z.infer<typeof layerServiceModeSchema>;
+
 export const pilotRuntimeResponseSchema = z.object({
   generatedAt: z.string().min(1),
+  serviceMode: layerServiceModeSchema,
   settings: pilotRuntimeSettingsSchema,
   clashVerge: clashVergeDetectionSchema,
   supervisor: supervisorStatusSchema,
@@ -467,6 +488,59 @@ export const rollbackPilotResponseSchema = rollbackExecutionSchema.extend({
   runtime: pilotRuntimeResponseSchema
 });
 export type RollbackPilotResponse = z.infer<typeof rollbackPilotResponseSchema>;
+
+export const cutoverPhaseSchema = z.enum([
+  "idle",
+  "preflight",
+  "backing-up",
+  "stopping-clash-verge",
+  "applying-tun",
+  "self-checking",
+  "awaiting-confirmation",
+  "committing",
+  "committed",
+  "rolling-back",
+  "rolled-back",
+  "failed"
+]);
+export type CutoverPhase = z.infer<typeof cutoverPhaseSchema>;
+
+export const cutoverAuditEntrySchema = z.object({
+  at: z.string().min(1),
+  step: z.string().min(1),
+  message: z.string().min(1)
+});
+export type CutoverAuditEntry = z.infer<typeof cutoverAuditEntrySchema>;
+
+export const cutoverSelfCheckSchema = z.object({
+  kernelHealthy: z.boolean(),
+  controllerReachable: z.boolean(),
+  exitIpProbe: z.boolean(),
+  detail: z.string().min(1).nullable()
+});
+export type CutoverSelfCheck = z.infer<typeof cutoverSelfCheckSchema>;
+
+export const cutoverStatusSchema = z.object({
+  phase: cutoverPhaseSchema,
+  running: z.boolean(),
+  startedAt: z.string().min(1).nullable(),
+  updatedAt: z.string().min(1),
+  confirmationDeadlineAt: z.string().min(1).nullable(),
+  backupDir: z.string().min(1).nullable(),
+  timeoutSec: z.number().int().positive(),
+  autoConfirm: z.boolean(),
+  failureReason: z.string().min(1).nullable(),
+  selfCheck: cutoverSelfCheckSchema.nullable(),
+  audit: z.array(cutoverAuditEntrySchema).max(200)
+});
+export type CutoverStatus = z.infer<typeof cutoverStatusSchema>;
+
+export const startCutoverRequestSchema = z.object({
+  timeoutSec: z.number().int().min(5).max(300).default(30),
+  autoConfirm: z.boolean().default(false)
+});
+export type StartCutoverRequest = z.output<typeof startCutoverRequestSchema>;
+export type StartCutoverRequestInput = z.input<typeof startCutoverRequestSchema>;
 
 export const rollbackAvailabilityResponseSchema = z.object({
   available: z.boolean(),

@@ -1,4 +1,5 @@
-use crate::daemon::compiler::compile_pilot_config;
+use crate::daemon::compiler::compile_pilot_config_with_tun;
+use crate::daemon::model::PilotTunSettings;
 use crate::daemon::model::{
     PilotConfig, PilotPreviewResponse, PilotPreviewSummary, PilotYamlDiff, PreviewAiLockSummary,
     PreviewChainSummary, PreviewFallbackEntry, ValidateResponse,
@@ -186,8 +187,9 @@ pub async fn create_pilot_preview(
     config: &PilotConfig,
     baseline_yaml: &str,
     temp_directory: Option<&Path>,
+    tun: &PilotTunSettings,
 ) -> Result<PilotPreviewResponse, crate::daemon::compiler::PilotConfigError> {
-    let compiled = compile_pilot_config(config)?;
+    let compiled = compile_pilot_config_with_tun(config, tun)?;
     let raw_validation = validate_config_yaml(&compiled.yaml, temp_directory).await;
     let sensitive_values = sensitive_values_from_yaml(&compiled.yaml);
     let validation = redacted_validation(&raw_validation, &sensitive_values);

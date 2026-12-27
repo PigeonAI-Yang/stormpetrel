@@ -5,6 +5,7 @@ import {
   type PilotConfig,
   type PilotPreviewResponse,
   type PilotYamlDiff,
+  type PilotTunSettingsInput,
   type ValidateResponse
 } from "../shared/pilot";
 import { redactSensitiveText, redactYamlSecrets, sensitiveValuesFromYaml } from "./redaction";
@@ -13,6 +14,7 @@ import { validateConfigYaml, type CoreTestRunner } from "./reload";
 export interface PilotPreviewDependencies {
   readonly testRunner?: CoreTestRunner;
   readonly baselineYaml?: string;
+  readonly tun?: PilotTunSettingsInput;
 }
 
 
@@ -141,7 +143,7 @@ export async function createPilotPreview(
   config: PilotConfig,
   dependencies: PilotPreviewDependencies = {}
 ): Promise<PilotPreviewResponse> {
-  const compiled = compilePilotConfig(config);
+  const compiled = compilePilotConfig(config, { ...(dependencies.tun === undefined ? {} : { tun: dependencies.tun }) });
   const rawValidation = await validateConfigYaml(compiled.yaml, {
     ...(dependencies.testRunner === undefined ? {} : { testRunner: dependencies.testRunner })
   });

@@ -8,7 +8,7 @@ import { MihomoKernelSupervisor, type SupervisorSpawn } from "../src/mihomo/supe
 import { createApp } from "../src/server/app";
 import type { FetchLike } from "../src/server/mihomo";
 import { savePilotStore } from "../src/server/pilot-store";
-import { PilotRuntimeService } from "../src/server/runtime";
+import { layerServiceModeFromEnv, PilotRuntimeService } from "../src/server/runtime";
 import { pilotClientHeaderName, pilotClientHeaderValue } from "../src/shared/control-plane";
 import {
   pilotRuntimeResponseSchema,
@@ -144,6 +144,15 @@ async function createHarness(options: { readonly seedStore?: PilotStoreInput } =
   return { api, autostartValues, proxyPorts, upstreamUrls, runtimeService, runtimeDir: path.join(directory, "runtime"), coreInstallCount: () => coreInstallCount };
 }
 
+
+describe("layer service mode", () => {
+  test("maps the explicit sidecar environment and defaults external daemons to attached service", () => {
+    expect(layerServiceModeFromEnv({ STORMPETREL_LAYER_MODE: "managed-sidecar" })).toBe("managed-sidecar");
+    expect(layerServiceModeFromEnv({})).toBe("attached-service");
+    expect(layerServiceModeFromEnv({ STORMPETREL_LAYER_MODE: "unexpected" })).toBe("attached-service");
+  });
+});
+
 describe("managed runtime API", () => {
   test("exposes default-off settings and mocked Clash Verge conflict notice in Chinese", async () => {
     const harness = await createHarness();
@@ -151,7 +160,19 @@ describe("managed runtime API", () => {
     const settingsResponse = await harness.api("/api/pilot/settings");
     expect(settingsResponse.status).toBe(200);
     expect(pilotRuntimeSettingsResponseSchema.parse(await settingsResponse.json())).toEqual({
-      settings: { managedMode: false, windowsAutostart: false, systemProxy: false },
+      settings: {
+        managedMode: false,
+        windowsAutostart: false,
+        systemProxy: false,
+        tun: {
+          enabled: false,
+          stack: "system",
+          autoRoute: true,
+          autoDetectInterface: true,
+          strictRoute: false,
+          dnsHijack: ["any:53"]
+        }
+      },
       windowsAutostartSupported: true,
       systemProxySupported: true
     });
@@ -161,7 +182,20 @@ describe("managed runtime API", () => {
     const runtime = pilotRuntimeResponseSchema.parse(await runtimeResponse.json());
     expect(runtime).toMatchObject({
       generatedAt: "2026-12-27T09:00:00.000Z",
-      settings: { managedMode: false, windowsAutostart: false, systemProxy: false },
+      serviceMode: "attached-service",
+      settings: {
+        managedMode: false,
+        windowsAutostart: false,
+        systemProxy: false,
+        tun: {
+          enabled: false,
+          stack: "system",
+          autoRoute: true,
+          autoDetectInterface: true,
+          strictRoute: false,
+          dnsHijack: ["any:53"]
+        }
+      },
       systemProxyOwned: false
     });
     expect(runtime.clashVerge.running).toBe(true);
@@ -254,6 +288,66 @@ rules:
     const active = await readFile(path.join(harness.runtimeDir, "active.yaml"), "utf8");
     expect(active).toContain("managed.example.test");
     expect(active).toContain("managed-password");
+  });
+
+  test("TUN settings compile into the managed kernel only after managed mode is enabled", async () => {
+    const imported = importClashProfile(`
+proxies:
+  - name: 托管机器
+    type: ss
+    server: managed.example.test
+    port: 1443
+    cipher: aes-128-gcm
+    password: managed-password
+rules:
+  - MATCH,托管机器
+`);
+    const harness = await createHarness({
+      seedStore: {
+        version: 1,
+        importedAt: "2026-12-27T08:45:00.000Z",
+        sourcePath: "fixture.yaml",
+        config: imported.config,
+        unsupported: imported.unsupported,
+        statuses: {}
+      }
+    });
+
+    const rejected = await harness.api("/api/pilot/settings", {
+      method: "PATCH",
+      body: {
+        tun: {
+          enabled: true,
+          stack: "system",
+          autoRoute: true,
+          autoDetectInterface: true,
+          strictRoute: false,
+          dnsHijack: ["any:53"]
+        }
+      }
+    });
+    expect(rejected.status).toBe(400);
+
+    await harness.api("/api/pilot/settings", { method: "PATCH", body: { managedMode: true } });
+    const response = await harness.api("/api/pilot/settings", {
+      method: "PATCH",
+      body: {
+        tun: {
+          enabled: true,
+          stack: "system",
+          autoRoute: true,
+          autoDetectInterface: true,
+          strictRoute: false,
+          dnsHijack: ["any:53"]
+        }
+      }
+    });
+
+    expect(response.status).toBe(200);
+    expect(pilotRuntimeSettingsResponseSchema.parse(await response.json()).settings.tun.enabled).toBe(true);
+    const active = await readFile(path.join(harness.runtimeDir, "active.yaml"), "utf8");
+    expect(active).toContain("tun:");
+    expect(active).toContain("dns-hijack:");
   });
 
   test("turning managed mode off also turns off the stored system-proxy opt-in", async () => {

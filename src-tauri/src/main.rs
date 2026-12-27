@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
+    fs,
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -19,6 +21,7 @@ use tauri_plugin_shell::{process::CommandChild, ShellExt};
 
 const CONTROL_PLANE_ADDR: &str = "127.0.0.1:8787";
 const CONTROL_PLANE_CLIENT_HEADER: &str = "x-stormpetrel-client: web/1";
+const CONTROL_TOKEN_HEADER: &str = "x-stormpetrel-token";
 const MANAGED_SERVER_WAIT: Duration = Duration::from_secs(12);
 const MAIN_WINDOW_LABEL: &str = "main";
 
@@ -28,6 +31,59 @@ fn external_server_wait() -> Duration {
     } else {
         Duration::from_millis(300)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerAExitPlan {
+    PreserveAttachedControlPlane,
+    StopOwnedSidecar,
+}
+
+fn layer_a_exit_plan(owns_sidecar: bool) -> LayerAExitPlan {
+    if owns_sidecar {
+        LayerAExitPlan::StopOwnedSidecar
+    } else {
+        LayerAExitPlan::PreserveAttachedControlPlane
+    }
+}
+
+fn default_data_root() -> PathBuf {
+    if let Ok(app_data) = std::env::var("APPDATA") {
+        if !app_data.is_empty() {
+            return PathBuf::from(app_data).join("stormpetrel");
+        }
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        if !home.is_empty() {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("stormpetrel");
+        }
+    }
+    PathBuf::from(".stormpetrel")
+}
+
+fn control_plane_token_path() -> PathBuf {
+    if let Ok(path) = std::env::var("STORMPETREL_CONTROL_TOKEN_PATH") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    default_data_root().join("control-plane-token")
+}
+
+fn read_control_plane_token() -> Option<String> {
+    if let Ok(token) = std::env::var("STORMPETREL_CONTROL_TOKEN") {
+        let token = token.trim().to_string();
+        if token.len() >= 32 {
+            return Some(token);
+        }
+    }
+    fs::read_to_string(control_plane_token_path())
+        .ok()
+        .map(|token| token.trim().to_string())
+        .filter(|token| token.len() >= 32)
 }
 
 #[derive(Default)]
@@ -65,15 +121,16 @@ fn read_http_response_head(stream: &mut TcpStream) -> Option<String> {
     Some(String::from_utf8_lossy(&response).into_owned())
 }
 
-fn post_control_plane_shutdown_once_to_address(address: SocketAddr) -> bool {
+fn post_control_plane_shutdown_once_to_address(address: SocketAddr, token: Option<&str>) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(10000)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
-    let request = format!(
-    "POST /api/pilot/shutdown HTTP/1.1\r\nHost: {CONTROL_PLANE_ADDR}\r\n{CONTROL_PLANE_CLIENT_HEADER}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-  );
+    let token_header = token
+        .map(|value| format!("{CONTROL_TOKEN_HEADER}: {value}\r\n"))
+        .unwrap_or_default();
+    let request = format!("POST /api/pilot/shutdown HTTP/1.1\r\nHost: {CONTROL_PLANE_ADDR}\r\n{CONTROL_PLANE_CLIENT_HEADER}\r\n{token_header}Content-Length: 0\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -82,12 +139,12 @@ fn post_control_plane_shutdown_once_to_address(address: SocketAddr) -> bool {
     };
     response.starts_with("HTTP/1.1 204") || response.starts_with("HTTP/1.0 204")
 }
-
 fn post_control_plane_shutdown_once() -> bool {
     let Ok(address) = control_plane_addr() else {
         return false;
     };
-    post_control_plane_shutdown_once_to_address(address)
+    let token = read_control_plane_token();
+    post_control_plane_shutdown_once_to_address(address, token.as_deref())
 }
 
 fn post_control_plane_shutdown() -> bool {
@@ -102,18 +159,18 @@ fn post_control_plane_shutdown() -> bool {
     false
 }
 
-fn control_plane_reachable() -> bool {
-    let Ok(address) = control_plane_addr() else {
-        return false;
-    };
+fn control_plane_reachable_with_token(address: SocketAddr, token: Option<&str>) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(250)) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let token_header = token
+        .map(|value| format!("{CONTROL_TOKEN_HEADER}: {value}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-    "GET /api/desktop/ping HTTP/1.1\r\nHost: {CONTROL_PLANE_ADDR}\r\n{CONTROL_PLANE_CLIENT_HEADER}\r\nConnection: close\r\n\r\n"
-  );
+        "GET /api/desktop/ping HTTP/1.1\r\nHost: {CONTROL_PLANE_ADDR}\r\n{CONTROL_PLANE_CLIENT_HEADER}\r\n{token_header}Connection: close\r\n\r\n"
+    );
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -126,6 +183,14 @@ fn control_plane_reachable() -> bool {
     (response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200"))
         && response.contains("\"application\":\"stormpetrel\"")
         && response.contains("\"protocol\":1")
+}
+
+fn control_plane_reachable() -> bool {
+    let Ok(address) = control_plane_addr() else {
+        return false;
+    };
+    let token = read_control_plane_token();
+    control_plane_reachable_with_token(address, token.as_deref())
 }
 
 fn wait_for_control_plane(timeout: Duration) -> bool {
@@ -149,6 +214,7 @@ fn spawn_bundled_server(app: &AppHandle) -> Result<CommandChild, String> {
         .set_process_group(true)
         .kill_on_drop(true);
 
+    command = command.env("STORMPETREL_LAYER_MODE", "managed-sidecar");
     if let Ok(resource_dir) = app.path().resource_dir() {
         command = command.env("STORMPETREL_WEB_ROOT", resource_dir.join("web").as_os_str());
     }
@@ -196,6 +262,7 @@ fn stop_managed_server(app: &AppHandle) {
     if let Some(supervisor) = app.try_state::<ServerSupervisor>() {
         if let Ok(mut guard) = supervisor.child.lock() {
             if let Some(child) = guard.take() {
+                debug_assert_eq!(layer_a_exit_plan(true), LayerAExitPlan::StopOwnedSidecar);
                 let _ = post_control_plane_shutdown();
                 std::thread::sleep(Duration::from_millis(350));
                 let _ = child.kill();
@@ -379,9 +446,41 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::TcpListener, thread};
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+    };
 
     use super::*;
+
+    fn spawn_http_once(response: &'static str) -> (SocketAddr, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("test listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("test connection should arrive");
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            let _ = tx.send(request);
+            let mut stream = reader.into_inner();
+            stream
+                .write_all(response.as_bytes())
+                .expect("test response should be written");
+        });
+        (address, rx)
+    }
 
     #[test]
     fn main_window_can_be_recreated_from_embedded_config() {
@@ -411,8 +510,54 @@ mod tests {
         });
 
         let started = Instant::now();
-        assert!(post_control_plane_shutdown_once_to_address(address));
+        assert!(post_control_plane_shutdown_once_to_address(address, None));
         assert!(started.elapsed() < Duration::from_secs(5));
         server.join().expect("test server should finish");
+    }
+
+    #[test]
+    fn layer_a_exit_plan_preserves_attached_service_and_stops_owned_sidecar() {
+        assert_eq!(
+            layer_a_exit_plan(false),
+            LayerAExitPlan::PreserveAttachedControlPlane
+        );
+        assert_eq!(layer_a_exit_plan(true), LayerAExitPlan::StopOwnedSidecar);
+    }
+
+    #[test]
+    fn control_plane_ping_sends_token_and_accepts_only_valid_stormpetrel_response() {
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"application\":\"stormpetrel\",\"protocol\":1}";
+        let (address, requests) = spawn_http_once(response);
+        assert!(control_plane_reachable_with_token(
+            address,
+            Some("0123456789abcdef0123456789abcdef")
+        ));
+        let request = requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("request should be recorded");
+        assert!(request.starts_with("GET /api/desktop/ping HTTP/1.1"));
+        assert!(request.contains("x-stormpetrel-token: 0123456789abcdef0123456789abcdef"));
+
+        let forbidden = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n";
+        let (address, _) = spawn_http_once(forbidden);
+        assert!(!control_plane_reachable_with_token(
+            address,
+            Some("wrong-token")
+        ));
+    }
+
+    #[test]
+    fn owned_sidecar_shutdown_is_a_distinct_explicit_post() {
+        let response = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+        let (address, requests) = spawn_http_once(response);
+        assert!(post_control_plane_shutdown_once_to_address(
+            address,
+            Some("0123456789abcdef0123456789abcdef")
+        ));
+        let request = requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("shutdown request should be recorded");
+        assert!(request.starts_with("POST /api/pilot/shutdown HTTP/1.1"));
+        assert!(request.contains("x-stormpetrel-token: 0123456789abcdef0123456789abcdef"));
     }
 }
