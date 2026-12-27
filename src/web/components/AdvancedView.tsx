@@ -107,7 +107,7 @@ export function AdvancedView({ client }: { readonly client: PilotClient }) {
   }, [client, connections, runAction]);
 
   return (
-    <main className="dashboard-grid" aria-label="高级视图">
+    <div className="advanced-view" aria-label="高级诊断">
       <div className="inline-warning advanced-warning">
         高级视图直接显示并操作当前 mihomo 控制器。切换模式、代理或关闭连接会立即影响本机网络，请只在清楚后果时使用。
       </div>
@@ -123,6 +123,6 @@ export function AdvancedView({ client }: { readonly client: PilotClient }) {
       />
       <ConnectionsTable state={connections.state} onCloseConnection={handleCloseConnection} onCloseAll={handleCloseAllConnections} />
       <RulesTable state={rules.state} pendingRuleIndexes={pendingRuleIndexes} onToggleRule={handleToggleRule} />
-    </main>
+    </div>
   );
 }

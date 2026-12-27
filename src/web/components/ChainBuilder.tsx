@@ -71,7 +71,7 @@ export function ChainBuilder({
     <section className="workflow-card" aria-labelledby="chain-builder-title">
       <div className="workflow-card-heading">
         <div>
-          <p className="section-kicker">核心能力 1</p>
+          <p className="section-kicker">中转链</p>
           <h3 id="chain-builder-title">中转 → 落地链搭建</h3>
           <p>选一台中转机先接住流量，再从落地机出海。保存后先预览，确认无误再应用。</p>
         </div>

@@ -1,4 +1,6 @@
 import type { z } from "zod";
+import type { ThemePreference } from "./theme";
+import { isThemePreference } from "./theme";
 import {
   apiProblemSchema,
   connectionsResponseSchema,
@@ -243,4 +245,15 @@ export function createPilotClient(settings: ControllerSettings): PilotClient {
     closeConnection: (id) => requestVoid(`/api/connections/${encodeURIComponent(id)}`, { method: "DELETE" }),
     closeAllConnections: () => requestVoid("/api/connections", { method: "DELETE" })
   };
+}
+
+const themeStorageKey = "stormpetrel-theme";
+
+export function loadThemePreference(): ThemePreference {
+  const stored = window.localStorage.getItem(themeStorageKey);
+  return isThemePreference(stored) ? stored : "system";
+}
+
+export function saveThemePreference(preference: ThemePreference): void {
+  window.localStorage.setItem(themeStorageKey, preference);
 }

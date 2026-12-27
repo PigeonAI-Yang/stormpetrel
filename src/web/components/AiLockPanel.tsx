@@ -36,7 +36,7 @@ export function AiLockPanel({ config, runtime, busy, onUpdate }: AiLockPanelProp
     <section className="workflow-card" aria-labelledby="ai-lock-title">
       <div className="workflow-card-heading ai-lock-heading">
         <div>
-          <p className="section-kicker">核心能力 2</p>
+          <p className="section-kicker">锁区保护</p>
           <h3 id="ai-lock-title">AI 锁区保护（防串区熔断）</h3>
           <p>把 ChatGPT、Claude 等 AI 域名固定到指定出口；出口异常时直接拦截，绝不允许误入其他区域。</p>
         </div>
