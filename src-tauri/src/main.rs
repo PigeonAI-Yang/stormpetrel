@@ -59,10 +59,26 @@ fn control_plane_addr() -> Result<SocketAddr, String> {
         .map_err(|error| format!("invalid control-plane address {CONTROL_PLANE_ADDR}: {error}"))
 }
 
-fn post_control_plane_shutdown_once() -> bool {
-    let Ok(address) = control_plane_addr() else {
-        return false;
-    };
+fn read_http_response_head(stream: &mut TcpStream) -> Option<String> {
+    let mut response = Vec::with_capacity(512);
+    let mut buffer = [0_u8; 512];
+    while !response.windows(4).any(|window| window == b"\r\n\r\n") {
+        if response.len() >= 8192 {
+            return None;
+        }
+        let read_count = stream.read(&mut buffer).ok()?;
+        if read_count == 0 {
+            break;
+        }
+        response.extend_from_slice(&buffer[..read_count]);
+    }
+    if !response.windows(4).any(|window| window == b"\r\n\r\n") {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&response).into_owned())
+}
+
+fn post_control_plane_shutdown_once_to_address(address: SocketAddr) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) else {
         return false;
     };
@@ -74,12 +90,17 @@ fn post_control_plane_shutdown_once() -> bool {
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
-    let mut response = Vec::with_capacity(512);
-    if stream.read_to_end(&mut response).is_err() {
+    let Some(response) = read_http_response_head(&mut stream) else {
         return false;
-    }
-    let response = String::from_utf8_lossy(&response);
+    };
     response.starts_with("HTTP/1.1 204") || response.starts_with("HTTP/1.0 204")
+}
+
+fn post_control_plane_shutdown_once() -> bool {
+    let Ok(address) = control_plane_addr() else {
+        return false;
+    };
+    post_control_plane_shutdown_once_to_address(address)
 }
 
 fn post_control_plane_shutdown() -> bool {
@@ -329,4 +350,34 @@ fn main() {
             stop_managed_server(app);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::TcpListener, thread};
+
+    use super::*;
+
+    #[test]
+    fn shutdown_response_completes_without_waiting_for_connection_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("test listener should bind");
+        let address = listener
+            .local_addr()
+            .expect("test listener should have an address");
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("test client should connect");
+            let mut request = [0_u8; 512];
+            let _ = socket.read(&mut request);
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .expect("test response should be written");
+            socket.flush().expect("test response should flush");
+            thread::sleep(Duration::from_millis(750));
+        });
+
+        let started = Instant::now();
+        assert!(post_control_plane_shutdown_once_to_address(address));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        server.join().expect("test server should finish");
+    }
 }
