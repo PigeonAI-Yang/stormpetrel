@@ -59,9 +59,21 @@ export const aiLockPolicySchema = z.object({
   enabled: z.boolean(),
   targetId: identifierSchema,
   domains: z.array(z.string().trim().min(1).max(253)).default([...defaultAiLockDomains]),
-  circuitBreaker: z.literal("REJECT").default("REJECT")
+  circuitBreaker: z.literal("REJECT").default("REJECT"),
+  pinnedExitIp: z.string().min(1).nullable().default(null),
+  pinnedExitCountry: z.string().min(1).nullable().default(null),
+  pinnedAt: z.string().min(1).nullable().default(null),
+  driftedExitIp: z.string().min(1).nullable().default(null),
+  driftedExitCountry: z.string().min(1).nullable().default(null),
+  driftDetectedAt: z.string().min(1).nullable().default(null)
 });
 export type AiLockPolicy = z.output<typeof aiLockPolicySchema>;
+
+export const aiExitIpDriftMessage = "检测到出口 IP 漂移，已自动拦截 AI 域名防串区";
+
+export function aiLockHasExitIpDrift(aiLock: Pick<AiLockPolicy, "pinnedExitIp" | "driftedExitIp">): boolean {
+  return aiLock.pinnedExitIp !== null && aiLock.driftedExitIp !== null && aiLock.driftedExitIp !== aiLock.pinnedExitIp;
+}
 
 export const dailyFailoverPolicySchema = z.object({
   primaryId: identifierSchema,
@@ -168,6 +180,7 @@ export const pilotPublicConfigSchema = z.object({
   nodes: z.array(pilotPublicNodeSchema).max(500),
   chains: z.array(pilotChainSchema).max(200),
   aiLock: aiLockPolicySchema,
+  aiLockExitIpDriftMessage: z.string().min(1).nullable(),
   dailyFailover: dailyFailoverPolicySchema
 });
 export type PilotPublicConfig = z.output<typeof pilotPublicConfigSchema>;
@@ -252,7 +265,8 @@ export type UpdatePilotNodeRequest = z.output<typeof updatePilotNodeRequestSchem
 export const updateAiLockRequestSchema = z.object({
   enabled: z.boolean().optional(),
   targetId: identifierSchema.optional(),
-  domains: z.array(z.string().trim().min(1).max(253)).max(100).optional()
+  domains: z.array(z.string().trim().min(1).max(253)).max(100).optional(),
+  confirmRepin: z.boolean().optional()
 }).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
   message: "at least one AI lock field must be provided"
 });
@@ -390,6 +404,9 @@ export const supervisorStatusSchema = z.object({
   mixedPort: z.number().int().min(1).max(65535),
   restartCount: z.number().int().nonnegative(),
   consecutiveFailureCount: z.number().int().nonnegative(),
+  recoveryCount: z.number().int().nonnegative(),
+  lastRecoveryReason: z.enum(["sleep-wake", "network-change"]).nullable(),
+  lastRecoveryAt: z.string().min(1).nullable(),
   lastExitReason: z.string().min(1).nullable(),
   lastError: z.string().min(1).nullable(),
   rollbackActive: z.boolean(),

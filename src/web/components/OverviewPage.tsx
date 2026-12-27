@@ -58,6 +58,8 @@ export function OverviewPage({
   const bestLatency = latencies.length === 0 ? null : Math.min(...latencies);
   const activeChains = model?.config.chains.filter((chain) => chain.enabled).length ?? 0;
   const aiLock = model?.config.aiLock;
+  const aiDriftMessage = model?.config.aiLockExitIpDriftMessage ?? null;
+  const aiDrifted = aiDriftMessage !== null;
   const primaryTarget = model === null ? "尚未配置" : targetName(model.config, model.config.dailyFailover.primaryId);
   const backupCount = model?.config.dailyFailover.backupIds.length ?? 0;
   const aiGroup = runtime?.proxyGroups.find((group) => group.name === "AI-LOCK");
@@ -103,8 +105,8 @@ export function OverviewPage({
               <p className="section-kicker">AI 锁区保护</p>
               <h2 id="ai-lock-card-title">{aiLock?.enabled === true ? "保护已开启" : "保护未开启"}</h2>
             </div>
-            <span className={aiLock?.enabled === true ? "state-pill state-ok" : "state-pill state-idle"}>
-              {aiLock?.enabled === true ? "已锁定 · 熔断保护开启" : "未开启"}
+            <span className={aiDrifted ? "state-pill state-bad" : aiLock?.enabled === true ? "state-pill state-ok" : "state-pill state-idle"}>
+              {aiDrifted ? "出口 IP 漂移 · 已熔断" : aiLock?.enabled === true ? "已锁定 · 熔断保护开启" : "未开启"}
             </span>
           </div>
           <dl className="hero-facts">
@@ -117,6 +119,7 @@ export function OverviewPage({
               <dd>{aiGroup?.now ?? "等待内核同步"}</dd>
             </div>
           </dl>
+          {aiDrifted ? <p className="inline-error">{aiDriftMessage}</p> : null}
           <button
             type="button"
             className={aiLock?.enabled === true ? "button-danger" : "button-primary"}

@@ -5,14 +5,17 @@ use std::{
     net::{SocketAddr, TcpStream},
     path::Path,
     process::{Child, Command as StdCommand, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, RunEvent, WindowEvent,
+    AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_shell::{process::CommandChild, ShellExt};
 
@@ -51,6 +54,11 @@ impl ServerChild {
 #[derive(Default)]
 struct ServerSupervisor {
     child: Mutex<Option<ServerChild>>,
+}
+
+#[derive(Default)]
+struct MainWindowState {
+    recreating: AtomicBool,
 }
 
 fn control_plane_addr() -> Result<SocketAddr, String> {
@@ -246,28 +254,81 @@ fn stop_managed_server(app: &AppHandle) {
     }
 }
 
+fn configured_main_window(
+    windows: &[tauri::utils::config::WindowConfig],
+) -> Option<tauri::utils::config::WindowConfig> {
+    windows
+        .iter()
+        .find(|window| window.label == MAIN_WINDOW_LABEL)
+        .cloned()
+}
+
+fn recreate_main_window(app: &AppHandle) {
+    if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+        show_main_window(app);
+        return;
+    }
+    let Some(config) = configured_main_window(&app.config().app.windows) else {
+        eprintln!("stormpetrel desktop warning: main window config is missing");
+        return;
+    };
+    let Some(state) = app.try_state::<MainWindowState>() else {
+        return;
+    };
+    if state.recreating.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let built = WebviewWindowBuilder::from_config(&handle, &config)
+            .and_then(WebviewWindowBuilder::build);
+        match built {
+            Ok(window) => {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Err(error) => {
+                eprintln!("stormpetrel desktop warning: unable to recreate main window: {error}");
+            }
+        }
+        if let Some(state) = handle.try_state::<MainWindowState>() {
+            state.recreating.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    } else {
+        recreate_main_window(app);
     }
 }
 
 fn hide_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = window.hide();
+        if let Err(error) = window.destroy() {
+            eprintln!("stormpetrel desktop warning: unable to destroy main window: {error}");
+            let _ = window.hide();
+        }
     }
 }
 
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
+            drop(window);
+            hide_main_window(app);
         } else {
             drop(window);
             show_main_window(app);
         }
+    } else {
+        recreate_main_window(app);
     }
 }
 
@@ -316,6 +377,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_shell::init())
         .manage(ServerSupervisor::default())
+        .manage(MainWindowState::default())
         .setup(|app| {
             match ensure_control_plane(app.handle()) {
                 Ok(Some(child)) => {
@@ -339,16 +401,29 @@ fn main() {
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                if let Err(error) = window.destroy() {
+                    eprintln!(
+                        "stormpetrel desktop warning: unable to destroy main window: {error}"
+                    );
+                    let _ = window.hide();
+                }
             }
         })
         .build(tauri::generate_context!())
         .expect("error while building the Stormpetrel desktop application");
 
-    app.run(|app, event| {
-        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested { code, api, .. } => {
+            if code.is_none() {
+                api.prevent_exit();
+            } else {
+                stop_managed_server(app);
+            }
+        }
+        RunEvent::Exit => {
             stop_managed_server(app);
         }
+        _ => {}
     });
 }
 
@@ -357,6 +432,16 @@ mod tests {
     use std::{net::TcpListener, thread};
 
     use super::*;
+
+    #[test]
+    fn main_window_can_be_recreated_from_embedded_config() {
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let config = configured_main_window(&context.config().app.windows)
+            .expect("main window config should exist");
+        assert_eq!(config.label, MAIN_WINDOW_LABEL);
+        assert_eq!(config.title, "Stormpetrel 暴风海燕");
+        assert!(config.visible);
+    }
 
     #[test]
     fn shutdown_response_completes_without_waiting_for_connection_close() {

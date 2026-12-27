@@ -16,6 +16,9 @@ function lockBadge(config: PilotPublicConfig, runtime: PilotRuntimeResponse | nu
   if (!config.aiLock.enabled) {
     return { className: "state-pill state-idle", text: "未开启锁区保护" };
   }
+  if (config.aiLockExitIpDriftMessage !== null) {
+    return { className: "state-pill state-bad", text: "出口 IP 漂移 · 已熔断" };
+  }
   const aiGroup = runtime?.proxyGroups.find((group) => group.name === "AI-LOCK");
   if (aiGroup?.now === "REJECT") {
     return { className: "state-pill state-bad", text: "熔断已触发" };
@@ -31,6 +34,7 @@ export function AiLockPanel({ config, runtime, busy, onUpdate }: AiLockPanelProp
   const targets = workflowTargets(config);
   const currentTargetExists = targets.some((target) => target.id === config.aiLock.targetId);
   const aiGroup = runtime?.proxyGroups.find((group) => group.name === "AI-LOCK");
+  const driftMessage = config.aiLockExitIpDriftMessage;
 
   return (
     <section className="workflow-card" aria-labelledby="ai-lock-title">
@@ -68,6 +72,20 @@ export function AiLockPanel({ config, runtime, busy, onUpdate }: AiLockPanelProp
           </select>
         </label>
       </div>
+
+      {driftMessage === null ? null : (
+        <div className="ai-drift-alert" role="alert">
+          <div>
+            <strong>{driftMessage}</strong>
+            <span>
+              锁定 IP {config.aiLock.pinnedExitIp ?? "未知"}；当前测得 {config.aiLock.driftedExitIp ?? "未知"}。确认这是预期变更后才能重新锁定。
+            </span>
+          </div>
+          <button type="button" className="button-danger" disabled={busy} onClick={() => onUpdate({ confirmRepin: true })}>
+            确认变更并重新锁定当前 IP
+          </button>
+        </div>
+      )}
 
       <AiDomainPicker
         domains={config.aiLock.domains}

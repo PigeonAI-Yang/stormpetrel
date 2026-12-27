@@ -9,15 +9,22 @@ import {
   pilotClientHeaderValue
 } from "../src/shared/control-plane";
 import {
+  aiExitIpDriftMessage,
   applyResponseSchema,
+  checkPilotNodesResponseSchema,
   compileResponseSchema,
   probeNodesResponseSchema,
   validateResponseSchema,
+  type ApplyResponse,
   type PilotConfig
 } from "../src/shared/pilot";
+import { compilePilotConfig } from "../src/core/compiler";
 import { createApp, type AppDependencies } from "../src/server/app";
 import type { FetchLike } from "../src/server/mihomo";
+import { loadPilotStore, savePilotStore } from "../src/server/pilot-store";
 import type { CoreTestRunner } from "../src/server/reload";
+import { PilotRuntimeService } from "../src/server/runtime";
+import { saveRuntimeSettings } from "../src/server/runtime-settings";
 
 const temporaryDirectories: string[] = [];
 
@@ -60,7 +67,13 @@ function pilotConfig(): PilotConfig {
       enabled: true,
       targetId: "node-a",
       domains: ["openai.com", "chatgpt.com"],
-      circuitBreaker: "REJECT"
+      circuitBreaker: "REJECT",
+      pinnedExitIp: null,
+      pinnedExitCountry: null,
+      pinnedAt: null,
+      driftedExitIp: null,
+      driftedExitCountry: null,
+      driftDetectedAt: null
     },
     dailyFailover: {
       primaryId: "node-a",
@@ -120,18 +133,57 @@ function createHarness(dependencies: Omit<AppDependencies, "fetcher" | "now"> = 
     ...dependencies
   });
 
-  async function api(pathname: string, body: unknown): Promise<Response> {
+  async function api(pathname: string, body: unknown, method = "POST"): Promise<Response> {
     const headers = new Headers();
     headers.set(pilotClientHeaderName, pilotClientHeaderValue);
     headers.set("content-type", "application/json");
     return app.fetch(new Request(`http://127.0.0.1:8787${pathname}`, {
-      method: "POST",
+      method,
       headers,
       body: JSON.stringify(body)
     }));
   }
 
   return { api, upstreamCalls };
+}
+
+
+class RecordingRuntimeService extends PilotRuntimeService {
+  public readonly appliedYamls: string[] = [];
+
+  public override async applyManagedConfig(yaml: string): Promise<ApplyResponse> {
+    this.appliedYamls.push(yaml);
+    await Promise.resolve();
+    return {
+      applied: true,
+      valid: true,
+      reloaded: true,
+      rolledBack: false,
+      targetPath: "managed://kernel",
+      backupPath: null,
+      validation: { valid: true, exitCode: 0, stdout: "", stderr: "", diagnostics: [] },
+      diagnostics: []
+    };
+  }
+}
+
+async function createStoredHarness(
+  dependencies: Omit<AppDependencies, "fetcher" | "now" | "pilotStorePath"> = {}
+): Promise<ReturnType<typeof createHarness> & { pilotStorePath: string }> {
+  const directory = await createTempDirectory();
+  const pilotStorePath = path.join(directory, "pilot-store.json");
+  await savePilotStore(pilotStorePath, {
+    version: 1,
+    importedAt: "2026-12-27T04:00:00.000Z",
+    sourcePath: "fixture.yaml",
+    config: pilotConfig(),
+    unsupported: [],
+    statuses: {}
+  });
+  return {
+    ...createHarness({ ...dependencies, pilotStorePath }),
+    pilotStorePath
+  };
 }
 
 describe("pilot compile, validate, apply, and probe API", () => {
@@ -298,6 +350,117 @@ describe("pilot compile, validate, apply, and probe API", () => {
     expect(delayCalls).toHaveLength(2);
     expect(delayCalls[0]?.query).toContain("timeout=1500");
     expect(delayCalls[0]?.query).toContain("url=https%3A%2F%2Fexample.com%2Fgenerate_204");
+  });
+
+  test("status check pins matching exit IP, fail-closes on drift, and allows explicit repinning", async () => {
+    let currentExit = { ip: "203.0.113.9", country: "JP" };
+    const harness = await createStoredHarness({
+      probeExitIpFetcher: async (name) => {
+        await Promise.resolve();
+        return name === "Node A" ? currentExit : null;
+      }
+    });
+
+    const firstResponse = await harness.api("/api/pilot/status/check", {});
+    expect(firstResponse.status).toBe(200);
+    const firstPayload = checkPilotNodesResponseSchema.parse(await firstResponse.json());
+    const nodeAProbe = firstPayload.results.find((result) => result.name === "Node A");
+    expect(nodeAProbe).toMatchObject({
+      alive: true,
+      exitIp: "203.0.113.9",
+      exitCountry: "JP"
+    });
+    expect(firstPayload.model.config.aiLock).toMatchObject({
+      pinnedExitIp: "203.0.113.9",
+      pinnedExitCountry: "JP",
+      pinnedAt: "2026-12-27T04:00:00.000Z",
+      driftedExitIp: null
+    });
+    expect(firstPayload.model.config.aiLockExitIpDriftMessage).toBeNull();
+
+    const unchangedResponse = await harness.api("/api/pilot/status/check", {});
+    const unchangedPayload = checkPilotNodesResponseSchema.parse(await unchangedResponse.json());
+    expect(unchangedPayload.model.config.aiLock.driftedExitIp).toBeNull();
+    const unchangedStore = await loadPilotStore(harness.pilotStorePath);
+    expect(unchangedStore).not.toBeNull();
+    if (unchangedStore === null) {
+      throw new Error("stored pilot model must exist");
+    }
+    expect(compilePilotConfig(unchangedStore.config).yaml).toContain("DOMAIN-SUFFIX,openai.com,AI-LOCK");
+
+    currentExit = { ip: "198.51.100.20", country: "US" };
+    const driftResponse = await harness.api("/api/pilot/status/check", {});
+    expect(driftResponse.status).toBe(200);
+    const driftPayload = checkPilotNodesResponseSchema.parse(await driftResponse.json());
+    expect(driftPayload.model.config.aiLock).toMatchObject({
+      pinnedExitIp: "203.0.113.9",
+      driftedExitIp: "198.51.100.20",
+      driftedExitCountry: "US",
+      driftDetectedAt: "2026-12-27T04:00:00.000Z"
+    });
+    expect(driftPayload.model.config.aiLockExitIpDriftMessage).toBe(aiExitIpDriftMessage);
+    const driftedStore = await loadPilotStore(harness.pilotStorePath);
+    expect(driftedStore).not.toBeNull();
+    if (driftedStore === null) {
+      throw new Error("stored pilot model must exist");
+    }
+    expect(compilePilotConfig(driftedStore.config).yaml).toContain("DOMAIN-SUFFIX,openai.com,REJECT");
+    expect(compilePilotConfig(driftedStore.config).diagnostics).toEqual([
+      { stage: "compile", message: aiExitIpDriftMessage }
+    ]);
+
+    const repinResponse = await harness.api("/api/pilot/ai-lock", { confirmRepin: true }, "PATCH");
+    expect(repinResponse.status).toBe(200);
+    const repinnedStore = await loadPilotStore(harness.pilotStorePath);
+    expect(repinnedStore?.config.aiLock).toMatchObject({
+      pinnedExitIp: "198.51.100.20",
+      pinnedExitCountry: "US",
+      driftedExitIp: null,
+      driftedExitCountry: null,
+      driftDetectedAt: null
+    });
+    expect(repinnedStore === null ? "" : compilePilotConfig(repinnedStore.config).yaml).toContain("DOMAIN-SUFFIX,openai.com,AI-LOCK");
+  });
+
+  test("status check reapplies the fail-closed config immediately in managed mode", async () => {
+    let currentExit = { ip: "203.0.113.9", country: "JP" };
+    const directory = await createTempDirectory();
+    const pilotStorePath = path.join(directory, "pilot-store.json");
+    await savePilotStore(pilotStorePath, {
+      version: 1,
+      importedAt: "2026-12-27T04:00:00.000Z",
+      sourcePath: "fixture.yaml",
+      config: pilotConfig(),
+      unsupported: [],
+      statuses: {}
+    });
+    const runtimeService = new RecordingRuntimeService({
+      settingsPath: path.join(directory, "runtime-settings.json"),
+      pilotStorePath
+    });
+    await saveRuntimeSettings(path.join(directory, "runtime-settings.json"), {
+      managedMode: true,
+      windowsAutostart: false,
+      systemProxy: false
+    });
+    const harness = createHarness({
+      pilotStorePath,
+      runtimeService,
+      probeExitIpFetcher: async (name) => {
+        await Promise.resolve();
+        return name === "Node A" ? currentExit : null;
+      }
+    });
+
+    const firstResponse = await harness.api("/api/pilot/status/check", {});
+    expect(firstResponse.status).toBe(200);
+    expect(runtimeService.appliedYamls).toHaveLength(0);
+
+    currentExit = { ip: "198.51.100.20", country: "US" };
+    const driftResponse = await harness.api("/api/pilot/status/check", {});
+    expect(driftResponse.status).toBe(200);
+    expect(runtimeService.appliedYamls).toHaveLength(1);
+    expect(runtimeService.appliedYamls[0]).toContain("DOMAIN-SUFFIX,openai.com,REJECT");
   });
 
   test("probe rejects malformed input before touching the upstream controller", async () => {

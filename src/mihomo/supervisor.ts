@@ -27,6 +27,8 @@ export interface SupervisorValidationExecution {
 }
 
 export type SupervisorValidator = (candidatePath: string) => Promise<SupervisorValidationExecution>;
+export type SupervisorHealthProbe = () => Promise<boolean>;
+export type NetworkFingerprintProvider = () => string | Promise<string>;
 
 export interface MihomoSupervisorOptions {
   readonly runtimeDir?: string;
@@ -45,6 +47,10 @@ export interface MihomoSupervisorOptions {
   readonly validator?: SupervisorValidator;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly now?: () => Date;
+  readonly recoveryWatchIntervalMs?: number;
+  readonly timeJumpThresholdMs?: number;
+  readonly healthProbe?: SupervisorHealthProbe;
+  readonly networkFingerprintProvider?: NetworkFingerprintProvider;
 }
 
 interface ChildExit {
@@ -59,6 +65,28 @@ function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
   });
+}
+
+export function defaultNetworkFingerprint(): string {
+  return Object.entries(os.networkInterfaces())
+    .flatMap(([name, addresses]) => (addresses ?? []).map((address) => (
+      `${name}/${address.family}/${address.address}/${address.internal ? "internal" : "external"}`
+    )))
+    .sort()
+    .join("|");
+}
+
+function createControllerHealthProbe(controllerUrl: string): SupervisorHealthProbe {
+  return async () => {
+    try {
+      const response = await fetch(`${controllerUrl}/version`, {
+        signal: AbortSignal.timeout(2000)
+      });
+      return response.ok || response.status === 401 || response.status === 403;
+    } catch {
+      return false;
+    }
+  };
 }
 
 export function defaultManagedRuntimeDir(): string {
@@ -192,6 +220,10 @@ export class MihomoKernelSupervisor {
   private readonly validator: SupervisorValidator | undefined;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private readonly now: () => Date;
+  private readonly recoveryWatchIntervalMs: number;
+  private readonly timeJumpThresholdMs: number;
+  private readonly healthProbe: SupervisorHealthProbe;
+  private readonly networkFingerprintProvider: NetworkFingerprintProvider;
   private readonly activeConfigPathValue: string;
   private readonly candidateConfigPath: string;
   private readonly lastKnownGoodPathValue: string;
@@ -203,6 +235,12 @@ export class MihomoKernelSupervisor {
   private healthValue: SupervisorStatus["health"] = "stopped";
   private restartCountValue = 0;
   private consecutiveFailures = 0;
+  private recoveryCountValue = 0;
+  private lastRecoveryReasonValue: "sleep-wake" | "network-change" | null = null;
+  private lastRecoveryAtValue: string | null = null;
+  private recoveryWatcher: NodeJS.Timeout | null = null;
+  private lastRecoveryCheckMs: number | null = null;
+  private networkFingerprintValue: string | null = null;
   private lastExitReasonValue: string | null = null;
   private lastErrorValue: string | null = null;
   private rollbackActiveValue = false;
@@ -227,6 +265,10 @@ export class MihomoKernelSupervisor {
     this.validator = options.validator;
     this.sleep = options.sleep ?? defaultSleep;
     this.now = options.now ?? (() => new Date());
+    this.recoveryWatchIntervalMs = options.recoveryWatchIntervalMs ?? 5000;
+    this.timeJumpThresholdMs = options.timeJumpThresholdMs ?? 10000;
+    this.healthProbe = options.healthProbe ?? createControllerHealthProbe(this.controllerUrl);
+    this.networkFingerprintProvider = options.networkFingerprintProvider ?? defaultNetworkFingerprint;
     this.activeConfigPathValue = path.join(this.runtimeDir, "active.yaml");
     this.candidateConfigPath = path.join(this.runtimeDir, "candidate.yaml");
     this.lastKnownGoodPathValue = path.join(this.runtimeDir, "last-known-good.yaml");
@@ -261,6 +303,10 @@ export class MihomoKernelSupervisor {
     return this.enqueue(async () => this.explicitRollbackLocked());
   }
 
+  public async checkRecoveryNow(): Promise<void> {
+    await this.enqueue(async () => this.checkRecoveryLocked());
+  }
+
   public async stop(): Promise<void> {
     await this.enqueue(async () => {
       await this.stopChildLocked();
@@ -291,6 +337,9 @@ export class MihomoKernelSupervisor {
       mixedPort: this.mixedPortValue,
       restartCount: this.restartCountValue,
       consecutiveFailureCount: this.consecutiveFailures,
+      recoveryCount: this.recoveryCountValue,
+      lastRecoveryReason: this.lastRecoveryReasonValue,
+      lastRecoveryAt: this.lastRecoveryAtValue,
       lastExitReason: this.lastExitReasonValue,
       lastError: this.lastErrorValue,
       rollbackActive: this.rollbackActiveValue,
@@ -419,7 +468,106 @@ export class MihomoKernelSupervisor {
     this.stabilityTimer = timer;
   }
 
+  private startRecoveryWatcher(): void {
+    if (this.recoveryWatcher !== null) {
+      return;
+    }
+    this.lastRecoveryCheckMs = this.now().getTime();
+    this.networkFingerprintValue = null;
+    const timer = setInterval(() => {
+      void this.checkRecoveryNow().catch(() => undefined);
+    }, this.recoveryWatchIntervalMs);
+    timer.unref();
+    this.recoveryWatcher = timer;
+  }
+
+  private stopRecoveryWatcher(): void {
+    if (this.recoveryWatcher !== null) {
+      clearInterval(this.recoveryWatcher);
+      this.recoveryWatcher = null;
+    }
+    this.lastRecoveryCheckMs = null;
+    this.networkFingerprintValue = null;
+  }
+
+  private async recoverAfterEnvironmentChangeLocked(reason: "sleep-wake" | "network-change"): Promise<void> {
+    this.recoveryCountValue += 1;
+    this.restartCountValue += 1;
+    this.lastRecoveryReasonValue = reason;
+    this.lastRecoveryAtValue = this.now().toISOString();
+    const reasonText = reason === "sleep-wake" ? "检测到系统休眠/唤醒时间跳变" : "检测到网络接口变化";
+    this.noticeValue = `${reasonText}，托管内核控制器健康检查失败，正在使用最近可用配置恢复。`;
+
+    const yaml = await this.readIfExists(this.lastKnownGoodPathValue) ?? await this.preferredConfigYaml();
+    const validation = await this.validateYaml(yaml);
+    if (!validation.valid) {
+      this.healthValue = "degraded";
+      this.noticeValue = `${reasonText}，但最近可用配置未通过预检，托管内核恢复失败。`;
+      this.lastErrorValue = this.noticeValue;
+      return;
+    }
+
+    const booted = await this.bootValidatedYaml(yaml, true);
+    if (!booted) {
+      this.healthValue = "degraded";
+      this.noticeValue = `${reasonText}，托管内核使用最近可用配置重启失败。`;
+      this.lastErrorValue = this.noticeValue;
+      return;
+    }
+
+    this.healthValue = "running";
+    this.noticeValue = `${reasonText}，托管内核已使用最近可用配置自动恢复。`;
+    this.lastErrorValue = null;
+  }
+
+  private async checkRecoveryLocked(): Promise<void> {
+    const childRunning = this.child !== null && this.child.exitCode === null && this.child.signalCode === null;
+    if (this.shuttingDown || !childRunning) {
+      return;
+    }
+
+    const currentMs = this.now().getTime();
+    let reason: "sleep-wake" | "network-change" | null = null;
+    if (this.lastRecoveryCheckMs !== null) {
+      const elapsedMs = currentMs - this.lastRecoveryCheckMs;
+      if (elapsedMs > this.recoveryWatchIntervalMs + this.timeJumpThresholdMs || elapsedMs < -this.timeJumpThresholdMs) {
+        reason = "sleep-wake";
+      }
+    }
+    this.lastRecoveryCheckMs = currentMs;
+
+    let fingerprint: string | null = null;
+    try {
+      fingerprint = await this.networkFingerprintProvider();
+    } catch {
+      fingerprint = null;
+    }
+    if (fingerprint !== null) {
+      if (this.networkFingerprintValue === null) {
+        this.networkFingerprintValue = fingerprint;
+      } else if (this.networkFingerprintValue !== fingerprint) {
+        reason ??= "network-change";
+        this.networkFingerprintValue = fingerprint;
+      }
+    }
+
+    if (reason === null) {
+      return;
+    }
+
+    let healthy = false;
+    try {
+      healthy = await this.healthProbe();
+    } catch {
+      healthy = false;
+    }
+    if (!healthy) {
+      await this.recoverAfterEnvironmentChangeLocked(reason);
+    }
+  }
+
   private async stopChildLocked(): Promise<void> {
+    this.stopRecoveryWatcher();
     const child = this.child;
     if (child === null) {
       return;
@@ -514,6 +662,7 @@ export class MihomoKernelSupervisor {
     this.startingChild = null;
     this.healthValue = "running";
     this.armStabilityReset();
+    this.startRecoveryWatcher();
     this.lastErrorValue = null;
     await writeTextFileAtomic(this.lastKnownGoodPathValue, yaml);
     this.lastKnownGoodUpdatedAtValue = this.now().toISOString();

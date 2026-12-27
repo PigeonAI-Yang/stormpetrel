@@ -53,7 +53,7 @@ export function RuntimeStatusPanel({ state }: RuntimeStatusPanelProps) {
           <p className="section-kicker">独立内核</p>
           <h2>托管内核</h2>
           <p className="muted-line">
-            控制器 {supervisor.controllerUrl} · 混合端口 {supervisor.mixedPort} · 自动重启 {supervisor.restartCount} 次
+            控制器 {supervisor.controllerUrl} · 混合端口 {supervisor.mixedPort} · 自动重启 {supervisor.restartCount} 次 · 环境恢复 {supervisor.recoveryCount} 次
           </p>
         </div>
         <span className={healthClass(supervisor.health)}>{healthText(supervisor.health)}</span>
@@ -64,6 +64,11 @@ export function RuntimeStatusPanel({ state }: RuntimeStatusPanelProps) {
       ))}
       {supervisor.lastExitReason === null ? null : (
         <p className="muted-line runtime-detail">最后退出原因：{supervisor.lastExitReason}</p>
+      )}
+      {supervisor.lastRecoveryReason === null ? null : (
+        <p className="muted-line runtime-detail">
+          最后环境恢复：{supervisor.lastRecoveryReason === "sleep-wake" ? "休眠/唤醒时间跳变" : "网络接口变化"} · {supervisor.lastRecoveryAt ?? "时间未知"}
+        </p>
       )}
       {supervisor.rollbackActive ? (
         <p className="muted-line runtime-detail">当前运行的是最近可用配置（last-known-good.yaml）。</p>

@@ -446,6 +446,13 @@ export async function rollbackConfigFile(
   }
 }
 
-export function defaultPilotConfigPath(): string {
-  return process.env.MIHOMO_CONFIG_PATH ?? path.join(os.homedir(), ".config", "mihomo", "config.yaml");
+export function defaultPilotConfigPath(environment: NodeJS.ProcessEnv = process.env): string {
+  const explicitPath = environment.STORMPETREL_PILOT_CONFIG ?? environment.MIHOMO_CONFIG_PATH;
+  const explicitPathsRequired = environment.BUN_ENV === "test"
+    || environment.NODE_ENV === "test"
+    || environment.STORMPETREL_REQUIRE_EXPLICIT_PATHS === "1";
+  if (explicitPathsRequired && explicitPath === undefined) {
+    throw new Error("test/smoke mode requires an explicit pilot config path; refusing to use the real default mihomo config path");
+  }
+  return explicitPath ?? path.join(os.homedir(), ".config", "mihomo", "config.yaml");
 }

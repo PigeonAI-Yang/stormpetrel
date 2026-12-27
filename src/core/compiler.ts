@@ -1,5 +1,7 @@
 import { stringify } from "yaml";
 import {
+  aiExitIpDriftMessage,
+  aiLockHasExitIpDrift,
   compileResponseSchema,
   pilotConfigSchema,
   type CompileResponse,
@@ -11,12 +13,16 @@ import {
 export const aiLockGroupName = "AI-LOCK";
 export const dailyAutoGroupName = "DAILY-AUTO";
 export const proxyGroupName = "PROXY";
+export const exitIpProbeGroupName = "STORM-PETREL-PROBE";
+export const exitIpProbeHost = "ipapi.co";
+export const exitIpProbeRule = `DOMAIN-SUFFIX,${exitIpProbeHost},${exitIpProbeGroupName}`;
 
 const managedConfigKeys = new Set(["proxies", "proxy-groups", "rules"]);
 const reservedProxyNames = new Set([
   aiLockGroupName,
   dailyAutoGroupName,
   proxyGroupName,
+  exitIpProbeGroupName,
   "DIRECT",
   "REJECT",
   "GLOBAL"
@@ -326,6 +332,12 @@ export function compilePilotConfig(input: unknown): CompileResponse {
       name: proxyGroupName,
       type: "select",
       proxies: proxyGroupMembers
+    },
+    {
+      name: exitIpProbeGroupName,
+      type: "select",
+      hidden: true,
+      proxies: [...enabledNodes.map((node) => node.name), ...chainNames]
     }
   ];
 
@@ -334,10 +346,12 @@ export function compilePilotConfig(input: unknown): CompileResponse {
   if (domainErrors.length > 0) {
     throw new Error("internal compiler invariant violated: domain validation passed but normalization failed");
   }
+  const exitIpDrifted = aiLockHasExitIpDrift(config.aiLock);
+  const aiRuleTarget = exitIpDrifted ? config.aiLock.circuitBreaker : aiLockGroupName;
   const aiRules = config.aiLock.enabled
-    ? aiDomains.map((domain) => `DOMAIN-SUFFIX,${domain},${aiLockGroupName}`)
+    ? aiDomains.map((domain) => `DOMAIN-SUFFIX,${domain},${aiRuleTarget}`)
     : [];
-  const rules = [...aiRules, ...privateRules, `MATCH,${proxyGroupName}`];
+  const rules = [exitIpProbeRule, ...aiRules, ...privateRules, `MATCH,${proxyGroupName}`];
 
   const compiledConfig: Record<string, unknown> = {};
   for (const key of Object.keys(config.baseConfig).sort()) {
@@ -351,6 +365,6 @@ export function compilePilotConfig(input: unknown): CompileResponse {
 
   return compileResponseSchema.parse({
     yaml: stringify(compiledConfig, { indent: 2, lineWidth: 0 }),
-    diagnostics: []
+    diagnostics: exitIpDrifted ? [{ stage: "compile", message: aiExitIpDriftMessage }] : []
   });
 }

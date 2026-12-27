@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   applyConfigYaml,
+  defaultPilotConfigPath,
   validateConfigYaml,
   type CoreTestRunner
 } from "../src/server/reload";
@@ -82,6 +83,25 @@ describe("mihomo config validation", () => {
 
     expect(result.valid).toBe(false);
     expect(result.diagnostics[0]?.message).toContain("validator crashed");
+  });
+});
+
+describe("test-mode default config path guard", () => {
+  test("refuses the implicit real user mihomo config path in test and explicit-path modes", () => {
+    for (const environment of [
+      { NODE_ENV: "test" },
+      { BUN_ENV: "test" },
+      { STORMPETREL_REQUIRE_EXPLICIT_PATHS: "1" }
+    ]) {
+      expect(() => defaultPilotConfigPath(environment)).toThrow("requires an explicit pilot config path");
+    }
+  });
+
+  test("accepts an explicit environment config path even in test mode", () => {
+    expect(defaultPilotConfigPath({
+      NODE_ENV: "test",
+      STORMPETREL_PILOT_CONFIG: "J:\\temp\\stormpetrel-test-config.yaml"
+    })).toBe("J:\\temp\\stormpetrel-test-config.yaml");
   });
 });
 

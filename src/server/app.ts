@@ -64,7 +64,8 @@ import { HttpInputError, UpstreamError, errorMessage } from "./errors";
 import { MihomoClient, type FetchLike } from "./mihomo";
 import { toPublicPilotModel } from "./pilot-model";
 import { defaultPilotStorePath, loadPilotStore, savePilotStore } from "./pilot-store";
-import { probeNodes, type ExitIpFetcher } from "./probe";
+import { createMixedPortExitIpFetcher, probeNodes, type ExitIpFetcher } from "./probe";
+import { reconcileAiLockExitIp, repinAiLockExitIp, resetAiLockExitIpPin } from "./ai-lock-drift";
 import {
   applyConfigYaml,
   defaultPilotConfigPath,
@@ -179,6 +180,18 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     return new MihomoClient(target, {});
   }
 
+  let sharedManagedExitIpFetcher: ExitIpFetcher | null = null;
+  async function exitIpFetcherFor(client: MihomoClient): Promise<ExitIpFetcher | undefined> {
+    if (dependencies.probeExitIpFetcher !== undefined) {
+      return dependencies.probeExitIpFetcher;
+    }
+    if ((await runtimeService.managedTarget()) === null) {
+      return undefined;
+    }
+    sharedManagedExitIpFetcher ??= createMixedPortExitIpFetcher(client);
+    return sharedManagedExitIpFetcher;
+  }
+
   async function requirePilotStore(): Promise<PilotStore> {
     const store = await loadPilotStore(pilotStorePath);
     if (store === null) {
@@ -246,12 +259,22 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     };
   }
 
+  function aiLockExitNodeId(config: PilotConfig): string | null {
+    const directNode = config.nodes.find((node) => node.id === config.aiLock.targetId);
+    if (directNode !== undefined) {
+      return directNode.id;
+    }
+    return config.chains.find((chain) => chain.id === config.aiLock.targetId)?.landingNodeId ?? null;
+  }
+
   function mergeAiLock(store: PilotStore, body: {
     readonly enabled?: boolean | undefined;
     readonly targetId?: string | undefined;
     readonly domains?: readonly string[] | undefined;
+    readonly confirmRepin?: boolean | undefined;
   }): PilotConfig {
-    const aiLock = { ...store.config.aiLock };
+    let aiLock = { ...store.config.aiLock };
+    const targetChanged = body.targetId !== undefined && body.targetId !== aiLock.targetId;
     if (body.enabled !== undefined) {
       aiLock.enabled = body.enabled;
     }
@@ -261,7 +284,24 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     if (body.domains !== undefined) {
       aiLock.domains = [...body.domains];
     }
-    return { ...store.config, aiLock };
+    if (targetChanged || body.enabled === false) {
+      aiLock = resetAiLockExitIpPin(aiLock);
+    }
+    const candidate = { ...store.config, aiLock };
+    if (body.confirmRepin === true) {
+      const exitNodeId = aiLockExitNodeId(candidate);
+      const repinned = repinAiLockExitIp(
+        aiLock,
+        exitNodeId === null ? undefined : store.statuses[exitNodeId],
+        now().toISOString()
+      );
+      if (repinned === null) {
+        throw new HttpInputError("当前还没有测到锁定目标的有效出口 IP，请先运行节点检查，再确认重新锁定");
+      }
+      aiLock = repinned;
+      candidate.aiLock = repinned;
+    }
+    return candidate;
   }
 
   function mergeDailyFailover(store: PilotStore, body: {
@@ -591,15 +631,24 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
         nodesToCheck.push(node);
       }
     }
+    const aiExitNodeId = store.config.aiLock.enabled ? aiLockExitNodeId(store.config) : null;
+    if (aiExitNodeId !== null && !nodesToCheck.some((node) => node.id === aiExitNodeId)) {
+      const aiExitNode = nodesById.get(aiExitNodeId);
+      if (aiExitNode !== undefined) {
+        nodesToCheck.push(aiExitNode);
+      }
+    }
     if (nodesToCheck.length === 0) {
       throw new HttpInputError("已导入的模型中没有机器可检查");
     }
 
-    const results = await probeNodes(await clientFor(context), nodesToCheck.map((node) => node.name), {
+    const client = await clientFor(context);
+    const exitIpFetcher = await exitIpFetcherFor(client);
+    const results = await probeNodes(client, nodesToCheck.map((node) => node.name), {
       testUrl: "http://www.gstatic.com/generate_204",
       timeoutMs: body.timeoutMs,
       concurrency: dependencies.probeConcurrency ?? 4,
-      ...(dependencies.probeExitIpFetcher === undefined ? {} : { exitIpFetcher: dependencies.probeExitIpFetcher }),
+      ...(exitIpFetcher === undefined ? {} : { exitIpFetcher }),
       now
     });
     const resultsByName = new Map(results.map((result) => [result.name, result]));
@@ -611,7 +660,20 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
       }
     }
 
-    const saved = await savePilotStore(pilotStorePath, { ...store, statuses });
+    let config = store.config;
+    let driftRoutingChanged = false;
+    if (aiExitNodeId !== null) {
+      const reconciliation = reconcileAiLockExitIp(config.aiLock, statuses[aiExitNodeId], now().toISOString());
+      if (reconciliation.changed) {
+        config = { ...config, aiLock: reconciliation.aiLock };
+        driftRoutingChanged = reconciliation.driftActivated || reconciliation.driftCleared;
+      }
+    }
+
+    const saved = await savePilotStore(pilotStorePath, { ...store, config, statuses });
+    if (driftRoutingChanged && (await runtimeService.managedTarget()) !== null) {
+      await runtimeService.applyManagedConfig(compilePilotConfig(saved.config).yaml);
+    }
     return jsonResponse(checkPilotNodesResponseSchema, {
       results,
       model: toPublicPilotModel(saved)
@@ -732,11 +794,13 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
 
   app.post("/api/pilot/probe", async (context) => {
     const body = await parseJsonBody(context, probeNodesRequestSchema);
-    const results = await probeNodes(await clientFor(context), body.names, {
+    const client = await clientFor(context);
+    const exitIpFetcher = await exitIpFetcherFor(client);
+    const results = await probeNodes(client, body.names, {
       testUrl: body.url,
       timeoutMs: body.timeoutMs,
       concurrency: dependencies.probeConcurrency ?? 4,
-      ...(dependencies.probeExitIpFetcher === undefined ? {} : { exitIpFetcher: dependencies.probeExitIpFetcher }),
+      ...(exitIpFetcher === undefined ? {} : { exitIpFetcher }),
       now
     });
     return jsonResponse(probeNodesResponseSchema, { results });

@@ -1,4 +1,10 @@
-import { pilotPublicModelSchema, type PilotPublicModel, type PilotStore } from "../shared/pilot";
+import {
+  aiExitIpDriftMessage,
+  aiLockHasExitIpDrift,
+  pilotPublicModelSchema,
+  type PilotPublicModel,
+  type PilotStore
+} from "../shared/pilot";
 
 export function toPublicPilotModel(store: PilotStore): PilotPublicModel {
   return pilotPublicModelSchema.parse({
@@ -16,6 +22,7 @@ export function toPublicPilotModel(store: PilotStore): PilotPublicModel {
       })),
       chains: store.config.chains,
       aiLock: store.config.aiLock,
+      aiLockExitIpDriftMessage: aiLockHasExitIpDrift(store.config.aiLock) ? aiExitIpDriftMessage : null,
       dailyFailover: store.config.dailyFailover
     },
     unsupported: store.unsupported,
