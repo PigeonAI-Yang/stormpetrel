@@ -34,13 +34,16 @@ import {
   probeNodesRequestSchema,
   probeNodesResponseSchema,
   validateResponseSchema,
+  pilotRuntimeResponseSchema,
+  pilotRuntimeSettingsResponseSchema,
+  updatePilotRuntimeSettingsRequestSchema,
   type PilotStore
 } from "../shared/pilot";
 import { compilePilotConfig, PilotConfigError } from "../core/compiler";
 import { ClashImportFormatError, importClashProfile } from "../core/import-clash";
 import { resolveClashProfile, type ClashProfileResolver } from "./clash-profile";
 import { HttpInputError, UpstreamError, errorMessage } from "./errors";
-import { MihomoClient, type FetchLike, type MihomoClientOptions } from "./mihomo";
+import { MihomoClient, type FetchLike } from "./mihomo";
 import { toPublicPilotModel } from "./pilot-model";
 import { defaultPilotStorePath, loadPilotStore, savePilotStore } from "./pilot-store";
 import { probeNodes, type ExitIpFetcher } from "./probe";
@@ -52,6 +55,7 @@ import {
   type CoreTestRunner
 } from "./reload";
 import { targetFromHeaders, type ControllerTarget } from "./target";
+import { PilotRuntimeService } from "./runtime";
 
 export interface AppDependencies {
   readonly fetcher?: FetchLike;
@@ -65,6 +69,7 @@ export interface AppDependencies {
   readonly probeConcurrency?: number;
   readonly pilotStorePath?: string;
   readonly clashProfileResolver?: ClashProfileResolver;
+  readonly runtimeService?: PilotRuntimeService;
 }
 
 function problemResponse(status: number, title: string, detail: string): Response {
@@ -133,8 +138,13 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
   const now = dependencies.now ?? (() => new Date());
   const pilotStorePath = dependencies.pilotStorePath ?? defaultPilotStorePath();
   const clashProfileResolver = dependencies.clashProfileResolver ?? resolveClashProfile;
+  const runtimeService = dependencies.runtimeService ?? new PilotRuntimeService({ pilotStorePath });
 
-  function targetFor(context: Context): ControllerTarget {
+  async function targetFor(context: Context): Promise<ControllerTarget> {
+    const managedTarget = await runtimeService.managedTarget();
+    if (managedTarget !== null) {
+      return managedTarget;
+    }
     const defaults: { baseUrl: string; secret?: string } = { baseUrl: defaultBaseUrl };
     if (defaultSecret !== undefined && defaultSecret !== "") {
       defaults.secret = defaultSecret;
@@ -142,12 +152,12 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     return targetFromHeaders(context.req.raw.headers, defaults);
   }
 
-  function clientFor(context: Context): MihomoClient {
-    const options: MihomoClientOptions = {};
+  async function clientFor(context: Context): Promise<MihomoClient> {
+    const target = await targetFor(context);
     if (dependencies.fetcher !== undefined) {
-      return new MihomoClient(targetFor(context), { fetcher: dependencies.fetcher });
+      return new MihomoClient(target, { fetcher: dependencies.fetcher });
     }
-    return new MihomoClient(targetFor(context), options);
+    return new MihomoClient(target, {});
   }
 
   app.onError((error) => {
@@ -179,10 +189,36 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     return jsonResponse(desktopPingResponseSchema, { application: "stormpetrel", protocol: 1 });
   });
 
+  app.get("/api/pilot/runtime", async () => {
+    return jsonResponse(pilotRuntimeResponseSchema, await runtimeService.runtimeResponse());
+  });
+
+  app.get("/api/pilot/settings", async () => {
+    return jsonResponse(pilotRuntimeSettingsResponseSchema, await runtimeService.settingsResponse());
+  });
+
+  app.patch("/api/pilot/settings", async (context) => {
+    const body = await parseJsonBody(context, updatePilotRuntimeSettingsRequestSchema);
+    try {
+      return jsonResponse(pilotRuntimeSettingsResponseSchema, await runtimeService.updateSettings(body));
+    } catch (error) {
+      throw new HttpInputError(errorMessage(error));
+    }
+  });
+
+  app.post("/api/pilot/shutdown", async () => {
+    try {
+      await runtimeService.shutdown();
+    } catch (error) {
+      throw new HttpInputError(errorMessage(error));
+    }
+    return new Response(null, { status: 204 });
+  });
+
   app.get("/api/health", async (context) => {
     let target: ControllerTarget;
     try {
-      target = targetFor(context);
+      target = await targetFor(context);
     } catch (error) {
       const payload: HealthResponse = {
         serverTime: now().toISOString(),
@@ -278,7 +314,7 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
       throw new HttpInputError("已导入的模型中没有机器可检查");
     }
 
-    const results = await probeNodes(clientFor(context), nodesToCheck.map((node) => node.name), {
+    const results = await probeNodes(await clientFor(context), nodesToCheck.map((node) => node.name), {
       testUrl: "http://www.gstatic.com/generate_204",
       timeoutMs: body.timeoutMs,
       concurrency: dependencies.probeConcurrency ?? 4,
@@ -318,9 +354,13 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
   app.post("/api/pilot/apply", async (context) => {
     const body = await parseJsonBody(context, applyPilotRequestSchema);
     const compiled = compilePilotConfig(body.config);
+    if ((await runtimeService.managedTarget()) !== null) {
+      const applied = await runtimeService.applyManagedConfig(compiled.yaml);
+      return jsonResponse(applyResponseSchema, applied);
+    }
     const targetPath = body.targetPath ?? dependencies.pilotConfigPath ?? defaultPilotConfigPath();
     const reloader = dependencies.pilotReloader ?? (async (configPath: string) => {
-      await clientFor(context).reloadConfig(configPath, true);
+      await (await clientFor(context)).reloadConfig(configPath, true);
     });
     const applied = await applyConfigYaml(compiled.yaml, targetPath, {
       ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner }),
@@ -331,7 +371,7 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
 
   app.post("/api/pilot/probe", async (context) => {
     const body = await parseJsonBody(context, probeNodesRequestSchema);
-    const results = await probeNodes(clientFor(context), body.names, {
+    const results = await probeNodes(await clientFor(context), body.names, {
       testUrl: body.url,
       timeoutMs: body.timeoutMs,
       concurrency: dependencies.probeConcurrency ?? 4,
@@ -342,7 +382,7 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
   });
 
   app.get("/api/overview", async (context) => {
-    const client = clientFor(context);
+    const client = await clientFor(context);
     const [version, config, connections] = await Promise.all([client.version(), client.configs(), client.connections()]);
     const payload: OverviewResponse = {
       version: version.version,
@@ -361,52 +401,52 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
 
   app.patch("/api/config/mode", async (context) => {
     const body = await parseJsonBody(context, updateModeRequestSchema);
-    await clientFor(context).updateMode(body.mode);
+    await (await clientFor(context)).updateMode(body.mode);
     return new Response(null, { status: 204 });
   });
 
   app.get("/api/proxies", async (context) => {
-    const payload: ProxiesResponse = { proxies: sortProxies(await clientFor(context).proxies()) };
+    const payload: ProxiesResponse = { proxies: sortProxies(await (await clientFor(context)).proxies()) };
     return jsonResponse(proxiesResponseSchema, payload);
   });
 
   app.put("/api/proxies/:name/select", async (context) => {
     const body = await parseJsonBody(context, selectProxyRequestSchema);
-    await clientFor(context).selectProxy(context.req.param("name"), body.name);
+    await (await clientFor(context)).selectProxy(context.req.param("name"), body.name);
     return new Response(null, { status: 204 });
   });
 
   app.get("/api/proxies/:name/delay", async (context) => {
     const query = parseDelayQuery(context);
     const name = context.req.param("name");
-    const delay = await clientFor(context).testDelay(name, query.url, query.timeoutMs);
+    const delay = await (await clientFor(context)).testDelay(name, query.url, query.timeoutMs);
     const payload: DelayResponse = { name, delay, url: query.url, timeoutMs: query.timeoutMs };
     return jsonResponse(delayResponseSchema, payload);
   });
 
   app.get("/api/rules", async (context) => {
-    const payload: RulesResponse = { rules: await clientFor(context).rules() };
+    const payload: RulesResponse = { rules: await (await clientFor(context)).rules() };
     return jsonResponse(rulesResponseSchema, payload);
   });
 
   app.patch("/api/rules", async (context) => {
     const body = await parseJsonBody(context, setRuleStateRequestSchema);
-    await clientFor(context).setRuleDisabled(body.index, body.disabled);
+    await (await clientFor(context)).setRuleDisabled(body.index, body.disabled);
     return new Response(null, { status: 204 });
   });
 
   app.get("/api/connections", async (context) => {
-    const payload: ConnectionsResponse = await clientFor(context).connections();
+    const payload: ConnectionsResponse = await (await clientFor(context)).connections();
     return jsonResponse(connectionsResponseSchema, payload);
   });
 
   app.delete("/api/connections/:id", async (context) => {
-    await clientFor(context).closeConnection(context.req.param("id"));
+    await (await clientFor(context)).closeConnection(context.req.param("id"));
     return new Response(null, { status: 204 });
   });
 
   app.delete("/api/connections", async (context) => {
-    await clientFor(context).closeAllConnections();
+    await (await clientFor(context)).closeAllConnections();
     return new Response(null, { status: 204 });
   });
 

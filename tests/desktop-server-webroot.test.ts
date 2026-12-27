@@ -73,7 +73,10 @@ describe("desktop control-plane web root", () => {
       env: {
         ...process.env,
         STORMPETREL_PORT: String(port),
-        STORMPETREL_WEB_ROOT: webRoot
+        STORMPETREL_WEB_ROOT: webRoot,
+        STORMPETREL_DATA_PATH: path.join(webRoot, "pilot-model.json"),
+        STORMPETREL_RUNTIME_SETTINGS_PATH: path.join(webRoot, "runtime-settings.json"),
+        STORMPETREL_RUNTIME_DIR: path.join(webRoot, "runtime")
       },
       stdin: "ignore",
       stdout: "pipe",

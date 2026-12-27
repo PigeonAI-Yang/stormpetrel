@@ -202,3 +202,74 @@ export const checkPilotNodesResponseSchema = z.object({
   model: pilotPublicModelSchema
 });
 export type CheckPilotNodesResponse = z.infer<typeof checkPilotNodesResponseSchema>;
+
+export const supervisorHealthSchema = z.enum([
+  "disabled",
+  "stopped",
+  "starting",
+  "running",
+  "backing-off",
+  "rolling-back",
+  "degraded"
+]);
+export type SupervisorHealth = z.infer<typeof supervisorHealthSchema>;
+
+export const supervisorStatusSchema = z.object({
+  health: supervisorHealthSchema,
+  running: z.boolean(),
+  pid: z.number().int().positive().nullable(),
+  runtimeDir: z.string().min(1),
+  activeConfigPath: z.string().min(1),
+  lastKnownGoodPath: z.string().min(1),
+  lastKnownGoodUpdatedAt: z.string().min(1).nullable(),
+  controllerUrl: z.string().min(1),
+  mixedPort: z.number().int().min(1).max(65535),
+  restartCount: z.number().int().nonnegative(),
+  consecutiveFailureCount: z.number().int().nonnegative(),
+  lastExitReason: z.string().min(1).nullable(),
+  lastError: z.string().min(1).nullable(),
+  rollbackActive: z.boolean(),
+  notice: z.string().min(1).nullable()
+});
+export type SupervisorStatus = z.infer<typeof supervisorStatusSchema>;
+
+export const clashVergeDetectionSchema = z.object({
+  running: z.boolean(),
+  processes: z.array(z.string().min(1)).max(32),
+  notice: z.string().min(1).nullable()
+});
+export type ClashVergeDetection = z.infer<typeof clashVergeDetectionSchema>;
+
+export const pilotRuntimeSettingsSchema = z.object({
+  managedMode: z.boolean().default(false),
+  windowsAutostart: z.boolean().default(false),
+  systemProxy: z.boolean().default(false)
+});
+export type PilotRuntimeSettings = z.output<typeof pilotRuntimeSettingsSchema>;
+export type PilotRuntimeSettingsInput = z.input<typeof pilotRuntimeSettingsSchema>;
+
+export const pilotRuntimeSettingsResponseSchema = z.object({
+  settings: pilotRuntimeSettingsSchema,
+  windowsAutostartSupported: z.boolean(),
+  systemProxySupported: z.boolean()
+});
+export type PilotRuntimeSettingsResponse = z.infer<typeof pilotRuntimeSettingsResponseSchema>;
+
+export const updatePilotRuntimeSettingsRequestSchema = z.object({
+  managedMode: z.boolean().optional(),
+  windowsAutostart: z.boolean().optional(),
+  systemProxy: z.boolean().optional()
+}).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
+  message: "at least one runtime setting must be provided"
+});
+export type UpdatePilotRuntimeSettingsRequest = z.output<typeof updatePilotRuntimeSettingsRequestSchema>;
+
+export const pilotRuntimeResponseSchema = z.object({
+  generatedAt: z.string().min(1),
+  settings: pilotRuntimeSettingsSchema,
+  clashVerge: clashVergeDetectionSchema,
+  supervisor: supervisorStatusSchema,
+  systemProxyOwned: z.boolean(),
+  notices: z.array(z.string().min(1)).max(16)
+});
+export type PilotRuntimeResponse = z.infer<typeof pilotRuntimeResponseSchema>;

@@ -59,6 +59,41 @@ fn control_plane_addr() -> Result<SocketAddr, String> {
         .map_err(|error| format!("invalid control-plane address {CONTROL_PLANE_ADDR}: {error}"))
 }
 
+fn post_control_plane_shutdown_once() -> bool {
+    let Ok(address) = control_plane_addr() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(10000)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let request = format!(
+    "POST /api/pilot/shutdown HTTP/1.1\r\nHost: {CONTROL_PLANE_ADDR}\r\n{CONTROL_PLANE_CLIENT_HEADER}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut response = Vec::with_capacity(512);
+    if stream.read_to_end(&mut response).is_err() {
+        return false;
+    }
+    let response = String::from_utf8_lossy(&response);
+    response.starts_with("HTTP/1.1 204") || response.starts_with("HTTP/1.0 204")
+}
+
+fn post_control_plane_shutdown() -> bool {
+    for attempt in 0..3 {
+        if post_control_plane_shutdown_once() {
+            return true;
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    false
+}
+
 fn control_plane_reachable() -> bool {
     let Ok(address) = control_plane_addr() else {
         return false;
@@ -109,6 +144,11 @@ fn spawn_bundled_server(app: &AppHandle) -> Result<ServerChild, String> {
     if let Ok(resource_dir) = app.path().resource_dir() {
         command = command.env("STORMPETREL_WEB_ROOT", resource_dir.join("web").as_os_str());
     }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(executable) = executable.to_str() {
+            command = command.env("STORMPETREL_DESKTOP_EXECUTABLE", executable);
+        }
+    }
 
     let (mut events, child) = command
         .spawn()
@@ -135,16 +175,19 @@ fn spawn_source_server() -> Result<ServerChild, String> {
     }
 
     let bun = if cfg!(windows) { "bun.exe" } else { "bun" };
-    let child = StdCommand::new(bun)
+    let mut command = StdCommand::new(bun);
+    command
         .args(["run", "start"])
         .current_dir(project_root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            format!("failed to spawn source control-plane server with Bun: {error}")
-        })?;
+        .stderr(Stdio::null());
+    if let Ok(executable) = std::env::current_exe() {
+        command.env("STORMPETREL_DESKTOP_EXECUTABLE", executable);
+    }
+    let child = command.spawn().map_err(|error| {
+        format!("failed to spawn source control-plane server with Bun: {error}")
+    })?;
     Ok(ServerChild::Process(child))
 }
 
@@ -174,6 +217,8 @@ fn stop_managed_server(app: &AppHandle) {
     if let Some(supervisor) = app.try_state::<ServerSupervisor>() {
         if let Ok(mut guard) = supervisor.child.lock() {
             if let Some(child) = guard.take() {
+                let _ = post_control_plane_shutdown();
+                std::thread::sleep(Duration::from_millis(350));
                 child.kill();
             }
         }

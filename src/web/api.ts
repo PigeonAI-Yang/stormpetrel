@@ -21,11 +21,16 @@ import {
 } from "../shared/control-plane";
 import {
   checkPilotNodesResponseSchema,
+  pilotRuntimeResponseSchema,
+  pilotRuntimeSettingsResponseSchema,
   importClashResponseSchema,
   pilotModelResponseSchema,
   type CheckPilotNodesResponse,
   type ImportClashResponse,
-  type PilotModelResponse
+  type PilotModelResponse,
+  type PilotRuntimeResponse,
+  type PilotRuntimeSettingsResponse,
+  type UpdatePilotRuntimeSettingsRequest
 } from "../shared/pilot";
 
 const storageKey = "stormpetrel.controller-settings";
@@ -81,6 +86,9 @@ export class PilotApiError extends Error {
 export interface PilotClient {
   health(): Promise<HealthResponse>;
   pilotModel(): Promise<PilotModelResponse>;
+  pilotRuntime(): Promise<PilotRuntimeResponse>;
+  pilotSettings(): Promise<PilotRuntimeSettingsResponse>;
+  updatePilotSettings(input: UpdatePilotRuntimeSettingsRequest): Promise<PilotRuntimeSettingsResponse>;
   importClash(path?: string): Promise<ImportClashResponse>;
   checkPilotNodes(nodeIds?: readonly string[]): Promise<CheckPilotNodesResponse>;
   overview(): Promise<OverviewResponse>;
@@ -141,6 +149,12 @@ export function createPilotClient(settings: ControllerSettings): PilotClient {
   return {
     health: () => requestJson("/api/health", healthResponseSchema),
     pilotModel: () => requestJson("/api/pilot/model", pilotModelResponseSchema),
+    pilotRuntime: () => requestJson("/api/pilot/runtime", pilotRuntimeResponseSchema),
+    pilotSettings: () => requestJson("/api/pilot/settings", pilotRuntimeSettingsResponseSchema),
+    updatePilotSettings: (input) => requestJson("/api/pilot/settings", pilotRuntimeSettingsResponseSchema, {
+      method: "PATCH",
+      body: input
+    }),
     importClash: (path) => requestJson("/api/pilot/import", importClashResponseSchema, {
       method: "POST",
       body: path === undefined ? {} : { path }

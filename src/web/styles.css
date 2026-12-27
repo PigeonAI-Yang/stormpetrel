@@ -877,3 +877,21 @@ td {
     padding: 24px;
   }
 }
+
+.runtime-heading {
+  align-items: flex-start;
+}
+
+.runtime-detail {
+  padding: 8px 18px 0;
+}
+
+.runtime-panel .runtime-detail:last-child {
+  padding-bottom: 16px;
+}
+
+.settings-switch {
+  align-self: center;
+  min-height: 38px;
+  color: var(--ink);
+}

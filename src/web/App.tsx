@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ControllerSettings } from "../shared/control-plane";
+import type { UpdatePilotRuntimeSettingsRequest } from "../shared/pilot";
 import {
   createPilotClient,
   loadControllerSettings,
@@ -7,6 +8,7 @@ import {
 } from "./api";
 import { AdvancedView } from "./components/AdvancedView";
 import { MachineStatusPanel } from "./components/MachineStatusPanel";
+import { RuntimeStatusPanel } from "./components/RuntimeStatusPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { usePolling } from "./hooks";
 
@@ -27,7 +29,9 @@ export default function App() {
   const client = useMemo(() => createPilotClient(settings), [settings]);
   const health = usePolling(useCallback(() => client.health(), [client]), 3000);
   const model = usePolling(useCallback(() => client.pilotModel(), [client]), 10000);
+  const runtime = usePolling(useCallback(() => client.pilotRuntime(), [client]), 3000);
   const reloadModel = model.reload;
+  const reloadRuntime = runtime.reload;
 
   const finishNodeChecks = useCallback((nodeIds: readonly string[] | undefined) => {
     if (nodeIds === undefined) {
@@ -92,6 +96,13 @@ export default function App() {
     setSettingsOpen(false);
   }
 
+  const saveRuntimeSettings = useCallback((input: UpdatePilotRuntimeSettingsRequest) => {
+    setActionError(null);
+    void client.updatePilotSettings(input)
+      .then(() => reloadRuntime())
+      .catch((error: unknown) => setActionError(errorMessage(error)));
+  }, [client, reloadRuntime]);
+
   const controller = health.state.data?.controller;
   const controllerConnected = controller === undefined
     ? null
@@ -126,7 +137,13 @@ export default function App() {
       </header>
 
       {settingsOpen ? (
-        <SettingsPanel initialSettings={settings} onSave={saveSettings} onClose={() => setSettingsOpen(false)} />
+        <SettingsPanel
+          initialSettings={settings}
+          runtimeSettings={runtime.state.data?.settings ?? null}
+          onSave={saveSettings}
+          onSaveRuntime={saveRuntimeSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
       ) : null}
       {actionError === null ? null : <div className="action-error page-action-error" role="alert">{actionError}</div>}
 
@@ -134,6 +151,7 @@ export default function App() {
         <AdvancedView client={client} />
       ) : (
         <main className="dashboard-grid">
+          <RuntimeStatusPanel state={runtime.state} />
           <MachineStatusPanel
             state={model.state}
             controllerConnected={controllerConnected}
