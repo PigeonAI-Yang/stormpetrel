@@ -134,6 +134,7 @@ function createHarness(fetchOverride?: FetchLike) {
   const app = createApp({
     fetcher: instrumentedFetcher,
     defaultSecret: "test-secret",
+    controlToken: "0123456789abcdef0123456789abcdef",
     now: () => new Date("2026-12-27T02:00:00Z")
   });
   return { app, calls };
@@ -144,11 +145,14 @@ type Harness = ReturnType<typeof createHarness>;
 async function api(
   harness: Harness,
   path: string,
-  options: { method?: string; body?: unknown; trusted?: boolean; headers?: Record<string, string> } = {}
+  options: { method?: string; body?: unknown; trusted?: boolean; controlToken?: string | false; headers?: Record<string, string> } = {}
 ): Promise<Response> {
   const headers = new Headers(options.headers ?? {});
   if (options.trusted !== false) {
     headers.set(pilotClientHeaderName, pilotClientHeaderValue);
+  }
+  if (options.controlToken !== false) {
+    headers.set("x-stormpetrel-token", options.controlToken ?? "0123456789abcdef0123456789abcdef");
   }
   const init: RequestInit = { method: options.method ?? "GET", headers };
   if (options.body !== undefined) {
@@ -177,6 +181,23 @@ describe("control API", () => {
       application: "stormpetrel",
       protocol: 1
     });
+    expect(harness.calls).toHaveLength(0);
+  });
+
+  test("rejects desktop control-plane probes without the loopback token", async () => {
+    const harness = createHarness();
+    const response = await api(harness, "/api/desktop/ping", { controlToken: false });
+
+    expect(response.status).toBe(403);
+    expect(apiProblemSchema.parse(await response.json()).detail).toContain("本机控制令牌");
+    expect(harness.calls).toHaveLength(0);
+  });
+
+  test("rejects desktop control-plane probes with the wrong loopback token", async () => {
+    const harness = createHarness();
+    const response = await api(harness, "/api/desktop/ping", { controlToken: "wrong-token" });
+
+    expect(response.status).toBe(403);
     expect(harness.calls).toHaveLength(0);
   });
 

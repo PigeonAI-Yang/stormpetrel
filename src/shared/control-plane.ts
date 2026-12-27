@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const pilotClientHeaderName = "x-stormpetrel-client";
 export const pilotClientHeaderValue = "web/1";
+export const pilotControlTokenHeaderName = "x-stormpetrel-token";
 
 export const modeSchema = z.enum(["rule", "global", "direct"]);
 export type Mode = z.infer<typeof modeSchema>;

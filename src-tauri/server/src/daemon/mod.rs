@@ -1,6 +1,8 @@
 pub mod ailock;
 pub mod clash_profile;
 pub mod compiler;
+pub mod control_plane;
+pub mod cutover;
 pub mod core_installer;
 pub mod importer;
 pub mod mihomo;

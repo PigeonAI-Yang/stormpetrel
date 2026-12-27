@@ -13,7 +13,8 @@ import {
   type PilotRuntimeSettings,
   type PilotRuntimeSettingsResponse,
   type RollbackExecution,
-  type UpdatePilotRuntimeSettingsRequest
+  type UpdatePilotRuntimeSettingsRequest,
+  type LayerServiceMode
 } from "../shared/pilot";
 import { WindowsAutostartController, type AutostartController } from "./autostart";
 import { detectClashVerge, type ProcessLister } from "./clash-verge";
@@ -102,7 +103,8 @@ export class PilotRuntimeService {
     if (this.pilotStorePath !== undefined) {
       const store = await loadPilotStore(this.pilotStorePath);
       if (store !== null) {
-        await this.supervisor.applyConfig(compilePilotConfig(store.config).yaml);
+        const settings = await this.getSettings();
+        await this.supervisor.applyConfig(compilePilotConfig(store.config, { tun: settings.tun }).yaml);
         return;
       }
     }
@@ -115,14 +117,19 @@ export class PilotRuntimeService {
       const next: PilotRuntimeSettings = {
         managedMode: input.managedMode ?? current.managedMode,
         windowsAutostart: input.windowsAutostart ?? current.windowsAutostart,
-        systemProxy: input.systemProxy ?? current.systemProxy
+        systemProxy: input.systemProxy ?? current.systemProxy,
+        tun: input.tun ?? current.tun
       };
 
       if (current.managedMode && !next.managedMode) {
         next.systemProxy = false;
+        next.tun = { ...next.tun, enabled: false };
       }
       if (next.systemProxy && !next.managedMode) {
         throw new Error("请先开启托管内核模式，再启用 Windows 系统代理");
+      }
+      if (next.tun.enabled && !next.managedMode) {
+        throw new Error("请先开启托管内核模式，再启用 TUN 接管");
       }
 
       if (next.managedMode !== current.managedMode) {
@@ -147,6 +154,14 @@ export class PilotRuntimeService {
 
       if (next.windowsAutostart !== current.windowsAutostart) {
         await this.autostart.setEnabled(next.windowsAutostart);
+      }
+
+      const tunChanged = JSON.stringify(next.tun) !== JSON.stringify(current.tun);
+      if (tunChanged && next.managedMode && this.pilotStorePath !== undefined) {
+        const store = await loadPilotStore(this.pilotStorePath);
+        if (store !== null) {
+          await this.supervisor.applyConfig(compilePilotConfig(store.config, { tun: next.tun }).yaml);
+        }
       }
 
       this.settingsCache = Promise.resolve(await saveRuntimeSettings(this.settingsPath, next));
@@ -186,6 +201,7 @@ export class PilotRuntimeService {
     }
     return pilotRuntimeResponseSchema.parse({
       generatedAt: this.now().toISOString(),
+      serviceMode: layerServiceModeFromEnv(),
       settings,
       clashVerge,
       supervisor,
@@ -221,6 +237,11 @@ export class PilotRuntimeService {
       throw new Error(errors.join("; "));
     }
   }
+}
+
+
+export function layerServiceModeFromEnv(environment: NodeJS.ProcessEnv = process.env): LayerServiceMode {
+  return environment.STORMPETREL_LAYER_MODE === "managed-sidecar" ? "managed-sidecar" : "attached-service";
 }
 
 export function createDefaultRuntimeService(options: PilotRuntimeServiceOptions = {}): PilotRuntimeService {

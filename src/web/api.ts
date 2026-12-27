@@ -25,6 +25,7 @@ import {
   applyResponseSchema,
   chainMutationResponseSchema,
   checkPilotNodesResponseSchema,
+  cutoverStatusSchema,
   nodeMutationResponseSchema,
   pilotModelMutationResponseSchema,
   pilotPreviewResponseSchema,
@@ -38,6 +39,7 @@ import {
   type ChainMutationResponse,
   type CheckPilotNodesResponse,
   type CreatePilotChainRequest,
+  type CutoverStatus,
   type ImportClashResponse,
   type NodeMutationResponse,
   type PilotModelMutationResponse,
@@ -48,6 +50,7 @@ import {
   type PreviewPilotRequest,
   type RollbackAvailabilityResponse,
   type RollbackPilotResponse,
+  type StartCutoverRequestInput,
   type UpdateAiLockRequest,
   type UpdateDailyFailoverRequest,
   type UpdatePilotChainRequest,
@@ -123,6 +126,10 @@ export interface PilotClient {
   applyPilot(): Promise<ApplyResponse>;
   rollbackPilot(): Promise<RollbackPilotResponse>;
   rollbackStatus(): Promise<RollbackAvailabilityResponse>;
+  cutoverStatus(): Promise<CutoverStatus>;
+  startCutover(input?: StartCutoverRequestInput): Promise<CutoverStatus>;
+  confirmCutover(): Promise<CutoverStatus>;
+  rollbackCutover(): Promise<CutoverStatus>;
   overview(): Promise<OverviewResponse>;
   updateMode(mode: Mode): Promise<void>;
   proxies(): Promise<ProxiesResponse>;
@@ -231,6 +238,13 @@ export function createPilotClient(settings: ControllerSettings): PilotClient {
       body: {}
     }),
     rollbackStatus: () => requestJson("/api/pilot/rollback/status", rollbackAvailabilityResponseSchema),
+    cutoverStatus: () => requestJson("/api/cutover/status", cutoverStatusSchema),
+    startCutover: (input) => requestJson("/api/cutover/start", cutoverStatusSchema, {
+      method: "POST",
+      body: input ?? {}
+    }),
+    confirmCutover: () => requestJson("/api/cutover/confirm", cutoverStatusSchema, { method: "POST", body: {} }),
+    rollbackCutover: () => requestJson("/api/cutover/rollback", cutoverStatusSchema, { method: "POST", body: {} }),
     overview: () => requestJson("/api/overview", overviewResponseSchema),
     updateMode: (mode) => requestVoid("/api/config/mode", { method: "PATCH", body: { mode } }),
     proxies: () => requestJson("/api/proxies", proxiesResponseSchema),

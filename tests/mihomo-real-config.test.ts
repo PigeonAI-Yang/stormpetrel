@@ -99,4 +99,29 @@ describe("real mihomo core validation", () => {
     expect(result.stderr).toBe("");
     expect(await readdir(directory)).toEqual([]);
   }, 20000);
+
+
+  test("validates TUN-enabled compiler YAML with mihomo -t without starting TUN", async () => {
+    const directory = await createTempDirectory();
+    const yaml = compilePilotConfig(realCoreConfig(), {
+      tun: {
+        enabled: true,
+        stack: "system",
+        autoRoute: true,
+        autoDetectInterface: true,
+        strictRoute: false,
+        dnsHijack: ["any:53"]
+      }
+    }).yaml;
+    expect(yaml).toContain("tun:");
+    expect(yaml).toContain("dns-hijack:");
+    const corePath = process.env.MIHOMO_CORE_PATH ?? await ensureMihomoCore();
+    const runner = createMihomoCoreTestRunner({ corePath, timeoutMs: 15000 });
+
+    const result = await validateConfigYaml(yaml, { testRunner: runner, tempDirectory: directory });
+
+    expect(result).toMatchObject({ valid: true, exitCode: 0, diagnostics: [] });
+    expect(result.stdout).toContain("test is successful");
+    expect(await readdir(directory)).toEqual([]);
+  }, 20000);
 });

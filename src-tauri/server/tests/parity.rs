@@ -1,8 +1,8 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use stormpetrel_server::daemon::compiler::compile_pilot_config;
+use stormpetrel_server::daemon::compiler::compile_pilot_config_with_tun;
 use stormpetrel_server::daemon::importer::import_clash_profile;
-use stormpetrel_server::daemon::model::{PilotConfig, PilotStore, UpdatePilotChainRequest};
+use stormpetrel_server::daemon::model::{PilotConfig, PilotStore, PilotTunSettings, UpdatePilotChainRequest};
 use stormpetrel_server::daemon::redaction::redact_yaml_secrets;
 use stormpetrel_server::daemon::reload::run_mihomo_core_test;
 use stormpetrel_server::daemon::store::{load_pilot_store, save_pilot_store};
@@ -12,8 +12,10 @@ fn fixture_root() -> PathBuf {
 }
 
 fn read_fixture(name: &str) -> String {
-    std::fs::read_to_string(fixture_root().join(name))
-        .unwrap_or_else(|error| panic!("unable to read fixture {name}: {error}"))
+    let source = std::fs::read_to_string(fixture_root().join(name))
+        .unwrap_or_else(|error| panic!("unable to read fixture {name}: {error}"));
+    let crlf = format!("{}{}", char::from(13), char::from(10));
+    source.replace(&crlf, &char::from(10).to_string())
 }
 
 fn stabilize(value: &Value) -> Value {
@@ -36,13 +38,14 @@ fn canonical_json(text: &str) -> Value {
     stabilize(&serde_json::from_str::<Value>(text).expect("fixture must be valid JSON"))
 }
 
-fn compile_fixture_names() -> [&'static str; 5] {
+fn compile_fixture_names() -> [&'static str; 6] {
     [
         "basic-chain",
         "ai-lock-match",
         "ai-lock-drift",
         "ai-lock-offline-failclosed",
         "daily-failover",
+        "tun-enabled",
     ]
 }
 
@@ -58,13 +61,38 @@ fn nullable_chain_update_distinguishes_missing_null_and_string() {
     assert_eq!(string.relay_node_id, Some(Some("node-relay".to_string())));
 }
 
+fn compile_fixture_input(fixture: &str) -> (PilotConfig, PilotTunSettings) {
+    let source = read_fixture(&format!("{fixture}.input.json"));
+    let value: Value = serde_json::from_str(&source)
+        .unwrap_or_else(|error| panic!("invalid JSON fixture {fixture}: {error}"));
+    if value.get("config").is_some() {
+        let config: PilotConfig = serde_json::from_value(
+            value
+                .get("config")
+                .cloned()
+                .unwrap_or_else(|| panic!("fixture {fixture} is missing config")),
+        )
+        .unwrap_or_else(|error| panic!("invalid config fixture {fixture}: {error}"));
+        let tun = value
+            .get("tun")
+            .cloned()
+            .map(serde_json::from_value::<PilotTunSettings>)
+            .transpose()
+            .unwrap_or_else(|error| panic!("invalid tun fixture {fixture}: {error}"))
+            .unwrap_or_default();
+        (config, tun)
+    } else {
+        let config: PilotConfig = serde_json::from_value(value)
+            .unwrap_or_else(|error| panic!("invalid input fixture {fixture}: {error}"));
+        (config, PilotTunSettings::default())
+    }
+}
+
 #[test]
 fn compiler_matches_typescript_golden_yaml_and_diagnostics() {
     for fixture in compile_fixture_names() {
-        let input: PilotConfig =
-            serde_json::from_str(&read_fixture(&format!("{fixture}.input.json")))
-                .unwrap_or_else(|error| panic!("invalid input fixture {fixture}: {error}"));
-        let compiled = compile_pilot_config(&input).unwrap_or_else(|error| {
+        let (input, tun) = compile_fixture_input(fixture);
+        let compiled = compile_pilot_config_with_tun(&input, &tun).unwrap_or_else(|error| {
             panic!(
                 "Rust compiler rejected {fixture}: {}",
                 error.issues.join("; ")
@@ -134,7 +162,7 @@ fn encrypted_store_roundtrip_preserves_node_credentials_without_plaintext_on_dis
         serde_json::to_value(&loaded.config).expect("loaded config serializes"),
         serde_json::to_value(&store.config).expect("original config serializes")
     );
-    let compiled = compile_pilot_config(&loaded.config).expect("loaded config compiles");
+    let compiled = compile_pilot_config_with_tun(&loaded.config, &PilotTunSettings::default()).expect("loaded config compiles");
     assert!(compiled.yaml.contains("relay-password"));
     assert!(compiled.yaml.contains("direct-password"));
     assert!(compiled

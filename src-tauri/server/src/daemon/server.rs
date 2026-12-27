@@ -2,7 +2,9 @@ use crate::daemon::ailock::{
     reconcile_ai_lock_exit_ip, repin_ai_lock_exit_ip, reset_ai_lock_exit_ip_pin,
 };
 use crate::daemon::clash_profile::resolve_clash_profile;
-use crate::daemon::compiler::{compile_pilot_config, PilotConfigError};
+use crate::daemon::compiler::{compile_pilot_config, compile_pilot_config_with_tun, PilotConfigError};
+use crate::daemon::control_plane::{token_matches, CONTROL_TOKEN_HEADER_NAME};
+use crate::daemon::cutover::PilotCutoverService;
 use crate::daemon::importer::{import_clash_profile, ClashImportFormatError};
 use crate::daemon::mihomo::{sort_proxies, ControllerTarget, MihomoClient, UpstreamError};
 use crate::daemon::model::*;
@@ -108,7 +110,9 @@ pub struct AppState {
     pub pilot_store_path: PathBuf,
     pub pilot_config_path: Option<PathBuf>,
     pub runtime: PilotRuntimeService,
+    pub cutover: PilotCutoverService,
     pub web_root: PathBuf,
+    control_token: String,
     exit_ip_fetcher: Arc<Mutex<Option<Arc<MixedPortExitIpFetcher>>>>,
 }
 
@@ -118,7 +122,9 @@ impl AppState {
         pilot_config_path: Option<PathBuf>,
         runtime: PilotRuntimeService,
         web_root: PathBuf,
+        control_token: String,
     ) -> Self {
+        let cutover = PilotCutoverService::production(runtime.clone(), pilot_store_path.clone());
         Self {
             default_base_url: std::env::var("MIHOMO_CONTROLLER_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:9090".to_string()),
@@ -128,7 +134,9 @@ impl AppState {
             pilot_store_path,
             pilot_config_path,
             runtime,
+            cutover,
             web_root,
+            control_token,
             exit_ip_fetcher: Arc::new(Mutex::new(None)),
         }
     }
@@ -537,8 +545,54 @@ async fn client_header_guard(request: axum::extract::Request, next: Next) -> Res
     next.run(request).await
 }
 
-async fn desktop_ping() -> Json<serde_json::Value> {
-    Json(json!({"application":"stormpetrel","protocol":1}))
+async fn desktop_ping(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    let presented = headers
+        .get(CONTROL_TOKEN_HEADER_NAME)
+        .and_then(|value| value.to_str().ok());
+    if !token_matches(&state.control_token, presented) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "untrusted loopback client",
+            "桌面控制面探测必须携带本机控制令牌",
+        ));
+    }
+    Ok(Json(json!({"application":"stormpetrel","protocol":1})))
+}
+
+async fn cutover_status_endpoint(State(state): State<AppState>) -> Json<CutoverStatus> {
+    Json(state.cutover.status().await)
+}
+
+async fn cutover_start(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<CutoverStatus>> {
+    let input = if body.is_empty() {
+        serde_json::from_value::<StartCutoverRequest>(json!({}))
+            .map_err(|_| ApiError::input("request body does not match the API contract"))?
+    } else {
+        parse_json_body::<StartCutoverRequest>(&body)?
+    };
+    if !(5..=300).contains(&input.timeout_sec) {
+        return Err(ApiError::input("timeoutSec must be an integer from 5 to 300 seconds"));
+    }
+    state
+        .cutover
+        .start(input)
+        .await
+        .map(Json)
+        .map_err(ApiError::input)
+}
+
+async fn cutover_confirm(State(state): State<AppState>) -> ApiResult<Json<CutoverStatus>> {
+    state.cutover.confirm().await.map(Json).map_err(ApiError::input)
+}
+
+async fn cutover_rollback(State(state): State<AppState>) -> ApiResult<Json<CutoverStatus>> {
+    state.cutover.rollback().await.map(Json).map_err(ApiError::input)
 }
 
 async fn pilot_runtime(
@@ -581,6 +635,7 @@ async fn update_pilot_settings(
     if input.managed_mode.is_none()
         && input.windows_autostart.is_none()
         && input.system_proxy.is_none()
+        && input.tun.is_none()
     {
         return Err(contract_error());
     }
@@ -1000,7 +1055,8 @@ async fn status_check(
     let saved =
         save_pilot_store(&state.pilot_store_path, &next_store).map_err(ApiError::internal)?;
     if drift_routing_changed && state.runtime.managed_target().await.is_some() {
-        let compiled = compile_pilot_config(&saved.config)?;
+        let settings = state.runtime.get_settings().map_err(ApiError::input)?;
+        let compiled = compile_pilot_config_with_tun(&saved.config, &settings.tun)?;
         state.runtime.apply_managed_config(&compiled.yaml).await;
     }
     Ok(Json(CheckPilotNodesResponse {
@@ -1054,7 +1110,8 @@ async fn preview(
             )));
         }
     };
-    create_pilot_preview(&config, &baseline_yaml, None)
+    let settings = state.runtime.get_settings().map_err(ApiError::input)?;
+    create_pilot_preview(&config, &baseline_yaml, None, &settings.tun)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -1130,18 +1187,26 @@ async fn rollback(
     Ok(Json(RollbackPilotResponse { execution, runtime }))
 }
 
-async fn compile_endpoint(body: Bytes) -> ApiResult<Json<CompileResponse>> {
+async fn compile_endpoint(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<CompileResponse>> {
     let config = parse_json_body::<PilotConfig>(&body)?;
     validate_pilot_config_contract(&config)?;
-    compile_pilot_config(&config)
+    let settings = state.runtime.get_settings().map_err(ApiError::input)?;
+    compile_pilot_config_with_tun(&config, &settings.tun)
         .map(Json)
         .map_err(ApiError::from)
 }
 
-async fn validate_endpoint(body: Bytes) -> ApiResult<Json<ValidateResponse>> {
+async fn validate_endpoint(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<ValidateResponse>> {
     let config = parse_json_body::<PilotConfig>(&body)?;
     validate_pilot_config_contract(&config)?;
-    let compiled = compile_pilot_config(&config)?;
+    let settings = state.runtime.get_settings().map_err(ApiError::input)?;
+    let compiled = compile_pilot_config_with_tun(&config, &settings.tun)?;
     Ok(Json(validate_config_yaml(&compiled.yaml, None).await))
 }
 
@@ -1157,7 +1222,8 @@ async fn apply(
         None => require_pilot_store(&state).await?.config,
     };
     validate_pilot_config_contract(&config)?;
-    let compiled = compile_pilot_config(&config)?;
+    let settings = state.runtime.get_settings().map_err(ApiError::input)?;
+    let compiled = compile_pilot_config_with_tun(&config, &settings.tun)?;
     if state.runtime.managed_target().await.is_some() {
         return Ok(Json(
             state.runtime.apply_managed_config(&compiled.yaml).await,
@@ -1431,6 +1497,10 @@ async fn spa_index(State(state): State<AppState>) -> Response {
 pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/api/desktop/ping", get(desktop_ping))
+        .route("/api/cutover/status", get(cutover_status_endpoint))
+        .route("/api/cutover/start", post(cutover_start))
+        .route("/api/cutover/confirm", post(cutover_confirm))
+        .route("/api/cutover/rollback", post(cutover_rollback))
         .route("/api/pilot/runtime", get(pilot_runtime))
         .route(
             "/api/pilot/settings",
