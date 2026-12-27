@@ -1,0 +1,83 @@
+dns:
+  enable: true
+  nameserver:
+    - https://dns.google/dns-query
+    - system
+external-controller: 127.0.0.1:9090
+mixed-port: 7897
+proxies:
+  - cipher: aes-128-gcm
+    name: Direct Main
+    password: direct-password
+    port: 1443
+    server: direct.example.com
+    type: ss
+  - cipher: aes-128-gcm
+    name: Relay Edge
+    password: relay-password
+    port: 2443
+    server: relay.example.com
+    type: ss
+  - name: Landing Exit
+    network: tcp
+    port: 3443
+    server: landing.example.com
+    type: vless
+    uuid: 12345678-1234-4234-8234-123456789abc
+  - dialer-proxy: Relay Edge
+    name: Chain Main
+    network: tcp
+    port: 3443
+    server: landing.example.com
+    type: vless
+    uuid: 12345678-1234-4234-8234-123456789abc
+proxy-groups:
+  - empty-fallback: REJECT
+    name: AI-LOCK
+    proxies:
+      - Chain Main
+      - REJECT
+    type: fallback
+  - interval: 60
+    name: DAILY-AUTO
+    proxies:
+      - Direct Main
+      - Chain Main
+    tolerance: 120
+    type: fallback
+    url: http://www.gstatic.com/generate_204
+  - name: PROXY
+    proxies:
+      - DAILY-AUTO
+      - Direct Main
+      - Chain Main
+      - DIRECT
+    type: select
+  - hidden: true
+    name: STORM-PETREL-PROBE
+    proxies:
+      - Direct Main
+      - Relay Edge
+      - Landing Exit
+      - Chain Main
+    type: select
+rules:
+  - DOMAIN-SUFFIX,ipapi.co,STORM-PETREL-PROBE
+  - DOMAIN-SUFFIX,openai.com,REJECT
+  - DOMAIN-SUFFIX,chatgpt.com,REJECT
+  - DOMAIN-SUFFIX,oaistatic.com,REJECT
+  - DOMAIN-SUFFIX,oaiusercontent.com,REJECT
+  - DOMAIN-SUFFIX,anthropic.com,REJECT
+  - DOMAIN-SUFFIX,claude.ai,REJECT
+  - DOMAIN-SUFFIX,localhost,DIRECT
+  - DOMAIN-SUFFIX,local,DIRECT
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  - MATCH,PROXY

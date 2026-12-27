@@ -3,8 +3,6 @@
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
-    path::Path,
-    process::{Child, Command as StdCommand, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -32,28 +30,9 @@ fn external_server_wait() -> Duration {
     }
 }
 
-enum ServerChild {
-    Sidecar(CommandChild),
-    Process(Child),
-}
-
-impl ServerChild {
-    fn kill(self) {
-        match self {
-            Self::Sidecar(child) => {
-                let _ = child.kill();
-            }
-            Self::Process(mut child) => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-}
-
 #[derive(Default)]
 struct ServerSupervisor {
-    child: Mutex<Option<ServerChild>>,
+    child: Mutex<Option<CommandChild>>,
 }
 
 #[derive(Default)]
@@ -162,7 +141,7 @@ fn wait_for_control_plane(timeout: Duration) -> bool {
     }
 }
 
-fn spawn_bundled_server(app: &AppHandle) -> Result<ServerChild, String> {
+fn spawn_bundled_server(app: &AppHandle) -> Result<CommandChild, String> {
     let mut command = app
         .shell()
         .sidecar("stormpetrel-server")
@@ -192,50 +171,21 @@ fn spawn_bundled_server(app: &AppHandle) -> Result<ServerChild, String> {
         }
     });
 
-    Ok(ServerChild::Sidecar(child))
+    Ok(child)
 }
 
-fn spawn_source_server() -> Result<ServerChild, String> {
-    let project_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or_else(|| "unable to resolve the project root from CARGO_MANIFEST_DIR".to_string())?;
-    if !project_root.join("src/server/index.ts").is_file() {
-        return Err("source control-plane entrypoint is not available".to_string());
-    }
-
-    let bun = if cfg!(windows) { "bun.exe" } else { "bun" };
-    let mut command = StdCommand::new(bun);
-    command
-        .args(["run", "start"])
-        .current_dir(project_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(executable) = std::env::current_exe() {
-        command.env("STORMPETREL_DESKTOP_EXECUTABLE", executable);
-    }
-    let child = command.spawn().map_err(|error| {
-        format!("failed to spawn source control-plane server with Bun: {error}")
-    })?;
-    Ok(ServerChild::Process(child))
-}
-
-fn ensure_control_plane(app: &AppHandle) -> Result<Option<ServerChild>, String> {
+fn ensure_control_plane(app: &AppHandle) -> Result<Option<CommandChild>, String> {
     if wait_for_control_plane(external_server_wait()) {
         return Ok(None);
     }
 
-    let child = spawn_bundled_server(app).or_else(|sidecar_error| {
-        spawn_source_server().map_err(|source_error| {
-            format!("{sidecar_error}; source-server fallback failed: {source_error}")
-        })
-    })?;
+    let child = spawn_bundled_server(app)?;
 
     if wait_for_control_plane(MANAGED_SERVER_WAIT) {
         return Ok(Some(child));
     }
 
-    child.kill();
+    let _ = child.kill();
     Err(format!(
         "control-plane server did not answer on http://{CONTROL_PLANE_ADDR} within {} seconds",
         MANAGED_SERVER_WAIT.as_secs()
@@ -248,7 +198,7 @@ fn stop_managed_server(app: &AppHandle) {
             if let Some(child) = guard.take() {
                 let _ = post_control_plane_shutdown();
                 std::thread::sleep(Duration::from_millis(350));
-                child.kill();
+                let _ = child.kill();
             }
         }
     }

@@ -1,0 +1,13 @@
+mixed-port: 7890
+secret: controller-secret
+proxies:
+  - name: Demo
+    type: vless
+    server: demo.example.com
+    port: 443
+    uuid: 12345678-1234-4234-8234-123456789abc
+    password: node-password
+    token: abcdef123456
+    nested:
+      private-key: private-key-material
+      api_key: api-key-material

@@ -1,0 +1,13 @@
+mixed-port: 7890
+secret: <redacted>
+proxies:
+  - name: Demo
+    type: vless
+    server: demo.example.com
+    port: 443
+    uuid: <redacted>
+    password: <redacted>
+    token: <redacted>
+    nested:
+      private-key: <redacted>
+      api_key: <redacted>
