@@ -193,7 +193,7 @@ describe("managed mihomo kernel supervisor", () => {
     await harness.supervisor.applyConfig(validConfig("crash-after-grace"));
     expect(harness.supervisor.status().running).toBe(true);
 
-    await waitFor(() => harness.supervisor.status().restartCount === 2 && harness.supervisor.status().health === "running");
+    await waitFor(() => harness.supervisor.status().restartCount === 2 && harness.supervisor.status().notice?.includes("意外退出后已自动重启") === true);
 
     expect(sleeps).toEqual([6, 12]);
     const status = harness.supervisor.status();
