@@ -1,0 +1,8 @@
+{
+  "diagnostics": [
+    {
+      "message": "检测到出口 IP 漂移，已自动拦截 AI 域名防串区",
+      "stage": "compile"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { compilePilotConfig } from "../src/core/compiler";
+import { importClashProfile } from "../src/core/import-clash";
+import { redactYamlSecrets } from "../src/server/redaction";
+import { pilotConfigSchema } from "../src/shared/pilot";
+
+const root = path.resolve("tests/parity-fixtures");
+const compileFixtures = [
+  "basic-chain",
+  "ai-lock-match",
+  "ai-lock-drift",
+  "ai-lock-offline-failclosed",
+  "daily-failover"
+];
+
+function stabilize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stabilize);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, stabilize(item)]));
+  }
+  return value;
+}
+
+for (const fixture of compileFixtures) {
+  const input = pilotConfigSchema.parse(JSON.parse(await readFile(path.join(root, `${fixture}.input.json`), "utf8")));
+  const compiled = compilePilotConfig(input);
+  await writeFile(path.join(root, `${fixture}.expected.yaml`), compiled.yaml);
+  await writeFile(path.join(root, `${fixture}.expected.json`), `${JSON.stringify(stabilize({ diagnostics: compiled.diagnostics }), null, 2)}\n`);
+}
+
+const importYaml = await readFile(path.join(root, "clash-import.input.yaml"), "utf8");
+const imported = importClashProfile(importYaml);
+await writeFile(path.join(root, "clash-import.expected.json"), `${JSON.stringify(stabilize(imported), null, 2)}\n`);
+
+const redactionYaml = await readFile(path.join(root, "redaction.input.yaml"), "utf8");
+await writeFile(path.join(root, "redaction.expected.yaml"), redactYamlSecrets(redactionYaml));

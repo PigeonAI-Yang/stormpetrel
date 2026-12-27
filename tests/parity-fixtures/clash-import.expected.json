@@ -1,0 +1,113 @@
+{
+  "config": {
+    "aiLock": {
+      "circuitBreaker": "REJECT",
+      "domains": [
+        "openai.com",
+        "chatgpt.com",
+        "oaistatic.com",
+        "oaiusercontent.com",
+        "anthropic.com",
+        "claude.ai"
+      ],
+      "driftDetectedAt": null,
+      "driftedExitCountry": null,
+      "driftedExitIp": null,
+      "enabled": false,
+      "pinnedAt": null,
+      "pinnedExitCountry": null,
+      "pinnedExitIp": null,
+      "targetId": "node-633c02fd"
+    },
+    "baseConfig": {
+      "mixed-port": 7890,
+      "proxy-providers": {
+        "fixture-provider": {
+          "type": "http",
+          "url": "https://example.com/provider.yaml"
+        }
+      }
+    },
+    "chains": [
+      {
+        "enabled": true,
+        "id": "chain-dcce1038",
+        "landingNodeId": "node-b3e83241",
+        "name": "Landing Exit（原链路）",
+        "relayNodeId": "node-e00f6e06"
+      }
+    ],
+    "dailyFailover": {
+      "backupIds": [],
+      "healthCheckUrl": "http://www.gstatic.com/generate_204",
+      "intervalSec": 60,
+      "primaryId": "node-633c02fd",
+      "toleranceMs": 100
+    },
+    "nodes": [
+      {
+        "enabled": true,
+        "id": "node-e00f6e06",
+        "name": "Relay Edge",
+        "port": 2443,
+        "rawConfig": {
+          "cipher": "aes-128-gcm",
+          "password": "relay-password"
+        },
+        "role": "relay",
+        "server": "relay.example.com",
+        "type": "ss"
+      },
+      {
+        "enabled": true,
+        "id": "node-b3e83241",
+        "name": "Landing Exit",
+        "port": 3443,
+        "rawConfig": {
+          "network": "tcp",
+          "uuid": "12345678-1234-4234-8234-123456789abc"
+        },
+        "role": "landing",
+        "server": "landing.example.com",
+        "type": "vless"
+      },
+      {
+        "enabled": true,
+        "id": "node-633c02fd",
+        "name": "Direct Main",
+        "port": 1443,
+        "rawConfig": {
+          "cipher": "aes-128-gcm",
+          "password": "direct-password"
+        },
+        "role": "direct",
+        "server": "direct.example.com",
+        "type": "ss"
+      },
+      {
+        "enabled": true,
+        "id": "node-9e5e12c1",
+        "name": "Unsupported Hysteria",
+        "port": 443,
+        "rawConfig": {
+          "password": "hysteria-password"
+        },
+        "role": "direct",
+        "server": "hysteria.example.com",
+        "type": "hysteria2"
+      }
+    ]
+  },
+  "unsupported": [
+    {
+      "name": "Built-in Target",
+      "reason": "这是路由组或内置目标，不是可导入的机器",
+      "type": "direct"
+    },
+    {
+      "name": "fixture-provider",
+      "reason": "订阅形式的机器暂不展开导入",
+      "type": "proxy-provider"
+    }
+  ]
+}

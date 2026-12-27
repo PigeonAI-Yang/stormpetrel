@@ -71,6 +71,16 @@ describe("Tauri desktop tray shell configuration", () => {
     }
   });
 
+  test("builds the desktop control-plane sidecar with Cargo instead of the Bun runtime", () => {
+    const buildScript = readProjectFile("scripts/build-desktop-server.ts");
+
+    expect(buildScript).toContain('"cargo"');
+    expect(buildScript).toContain('"--release"');
+    expect(buildScript).toContain('path.join(root, "src-tauri", "server", "Cargo.toml")');
+    expect(buildScript).not.toContain('"--compile"');
+    expect(buildScript).not.toContain("bun build");
+  });
+
   test("keeps Rust crate versions pinned and enables the tray icon feature", () => {
     const cargoToml = readProjectFile("src-tauri/Cargo.toml");
 
@@ -94,7 +104,6 @@ describe("Tauri desktop tray shell configuration", () => {
       "api.prevent_exit()",
       "tauri_plugin_single_instance::init",
       "spawn_bundled_server",
-      "spawn_source_server",
       "/api/desktop/ping",
       "read_to_end",
       "kill_on_drop(true)",
@@ -106,6 +115,8 @@ describe("Tauri desktop tray shell configuration", () => {
     ]) {
       expect(source).toContain(required);
     }
+    expect(source).not.toContain("spawn_source_server");
+    expect(source).not.toContain("bun.exe");
   });
 
   test("does not expose shell execution to frontend JavaScript capabilities", () => {

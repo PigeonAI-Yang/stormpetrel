@@ -1,0 +1,34 @@
+mixed-port: 7890
+proxies:
+  - name: Relay Edge
+    type: ss
+    server: relay.example.com
+    port: 2443
+    cipher: aes-128-gcm
+    password: relay-password
+  - name: Landing Exit
+    type: vless
+    server: landing.example.com
+    port: 3443
+    uuid: 12345678-1234-4234-8234-123456789abc
+    network: tcp
+    dialer-proxy: Relay Edge
+  - name: Direct Main
+    type: ss
+    server: direct.example.com
+    port: 1443
+    cipher: aes-128-gcm
+    password: direct-password
+  - name: Unsupported Hysteria
+    type: hysteria2
+    server: hysteria.example.com
+    port: 443
+    password: hysteria-password
+  - name: Built-in Target
+    type: direct
+    server: builtin.example.com
+    port: 1
+proxy-providers:
+  fixture-provider:
+    type: http
+    url: https://example.com/provider.yaml
