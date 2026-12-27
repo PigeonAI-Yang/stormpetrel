@@ -39,6 +39,21 @@ bun run verify
 
 `bun install` 的 `prepare` 脚本会把仓库 hooks 路径设置为 `.githooks`；提交的 pre-commit hook 会运行 `bun run verify`。
 
+## 桌面托盘版
+
+桌面壳使用 Tauri v2，复用同一个本机控制面板和 React 界面。除 Bun 外还需要 Rust 1.92+；Linux 桌面环境还需要 Tauri 官方文档列出的 WebKitGTK 系统依赖。
+
+```sh
+bun run desktop:dev
+bun run desktop:build
+```
+
+- 开发模式会先构建前端和本机控制服务 sidecar，再启动 Vite 热更新界面；桌面窗口加载 `http://127.0.0.1:5173`。
+- 发布构建会把 `dist/web` 作为应用资源，并把由 `bun build --compile` 生成的 `stormpetrel-server` sidecar 打进桌面应用；窗口加载 `http://127.0.0.1:8787`。
+- 桌面启动时优先复用已在 `127.0.0.1:8787` 响应的 Stormpetrel 控制服务；没有可用服务时才启动随应用携带的 sidecar，退出桌面应用时也只停止自己启动的这个进程。
+- 关闭窗口会隐藏到系统托盘。左键单击托盘图标切换窗口显示，右键菜单提供“打开面板”“隐藏到托盘”和“退出 Stormpetrel”。重复启动会恢复到已有的单一实例。
+- `src-tauri/binaries/`、`src-tauri/target/` 是本地生成物，不进入版本库。
+
 ## 工程门禁保护
 
 `scripts/guard.ts`、`eslint.config.js`、`tsconfig.json`、`.githooks/*`、`.github/workflows/*`、`tests/guard.test.ts` 以及 gate-tamper 检查脚本本身都属于受保护门禁文件。修改这些文件的 Pull Request 会被 CI 明确标记；只有在 CODEOWNER 审查后添加 `gate-change-approved` 标签，该检查才会放行。

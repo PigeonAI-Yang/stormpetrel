@@ -34,6 +34,12 @@ export const healthResponseSchema = z.object({
 });
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
 
+export const desktopPingResponseSchema = z.object({
+  application: z.literal("stormpetrel"),
+  protocol: z.literal(1)
+});
+export type DesktopPingResponse = z.infer<typeof desktopPingResponseSchema>;
+
 export const overviewResponseSchema = z.object({
   version: z.string(),
   meta: z.boolean(),

@@ -1,0 +1,287 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    process::{Child, Command as StdCommand, Stdio},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, RunEvent, WindowEvent,
+};
+use tauri_plugin_shell::{process::CommandChild, ShellExt};
+
+const CONTROL_PLANE_ADDR: &str = "127.0.0.1:8787";
+const CONTROL_PLANE_CLIENT_HEADER: &str = "x-stormpetrel-client: web/1";
+const MANAGED_SERVER_WAIT: Duration = Duration::from_secs(12);
+const MAIN_WINDOW_LABEL: &str = "main";
+
+fn external_server_wait() -> Duration {
+    if cfg!(debug_assertions) {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_millis(300)
+    }
+}
+
+enum ServerChild {
+    Sidecar(CommandChild),
+    Process(Child),
+}
+
+impl ServerChild {
+    fn kill(self) {
+        match self {
+            Self::Sidecar(child) => {
+                let _ = child.kill();
+            }
+            Self::Process(mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ServerSupervisor {
+    child: Mutex<Option<ServerChild>>,
+}
+
+fn control_plane_addr() -> Result<SocketAddr, String> {
+    CONTROL_PLANE_ADDR
+        .parse()
+        .map_err(|error| format!("invalid control-plane address {CONTROL_PLANE_ADDR}: {error}"))
+}
+
+fn control_plane_reachable() -> bool {
+    let Ok(address) = control_plane_addr() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let request = format!(
+    "GET /api/desktop/ping HTTP/1.1\r\nHost: {CONTROL_PLANE_ADDR}\r\n{CONTROL_PLANE_CLIENT_HEADER}\r\nConnection: close\r\n\r\n"
+  );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+
+    let mut response = Vec::with_capacity(1024);
+    if stream.read_to_end(&mut response).is_err() {
+        return false;
+    }
+    let response = String::from_utf8_lossy(&response);
+    (response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200"))
+        && response.contains("\"application\":\"stormpetrel\"")
+        && response.contains("\"protocol\":1")
+}
+
+fn wait_for_control_plane(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if control_plane_reachable() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn spawn_bundled_server(app: &AppHandle) -> Result<ServerChild, String> {
+    let mut command = app
+        .shell()
+        .sidecar("stormpetrel-server")
+        .map_err(|error| format!("bundled control-plane server is unavailable: {error}"))?
+        .set_process_group(true)
+        .kill_on_drop(true);
+
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        command = command.env("STORMPETREL_WEB_ROOT", resource_dir.join("web").as_os_str());
+    }
+
+    let (mut events, child) = command
+        .spawn()
+        .map_err(|error| format!("failed to spawn bundled control-plane server: {error}"))?;
+
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            use tauri_plugin_shell::process::CommandEvent;
+            if let CommandEvent::Error(error) = event {
+                eprintln!("stormpetrel control-plane sidecar error: {error}");
+            }
+        }
+    });
+
+    Ok(ServerChild::Sidecar(child))
+}
+
+fn spawn_source_server() -> Result<ServerChild, String> {
+    let project_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or_else(|| "unable to resolve the project root from CARGO_MANIFEST_DIR".to_string())?;
+    if !project_root.join("src/server/index.ts").is_file() {
+        return Err("source control-plane entrypoint is not available".to_string());
+    }
+
+    let bun = if cfg!(windows) { "bun.exe" } else { "bun" };
+    let child = StdCommand::new(bun)
+        .args(["run", "start"])
+        .current_dir(project_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            format!("failed to spawn source control-plane server with Bun: {error}")
+        })?;
+    Ok(ServerChild::Process(child))
+}
+
+fn ensure_control_plane(app: &AppHandle) -> Result<Option<ServerChild>, String> {
+    if wait_for_control_plane(external_server_wait()) {
+        return Ok(None);
+    }
+
+    let child = spawn_bundled_server(app).or_else(|sidecar_error| {
+        spawn_source_server().map_err(|source_error| {
+            format!("{sidecar_error}; source-server fallback failed: {source_error}")
+        })
+    })?;
+
+    if wait_for_control_plane(MANAGED_SERVER_WAIT) {
+        return Ok(Some(child));
+    }
+
+    child.kill();
+    Err(format!(
+        "control-plane server did not answer on http://{CONTROL_PLANE_ADDR} within {} seconds",
+        MANAGED_SERVER_WAIT.as_secs()
+    ))
+}
+
+fn stop_managed_server(app: &AppHandle) {
+    if let Some(supervisor) = app.try_state::<ServerSupervisor>() {
+        if let Ok(mut guard) = supervisor.child.lock() {
+            if let Some(child) = guard.take() {
+                child.kill();
+            }
+        }
+    }
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = window.hide();
+    }
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+        } else {
+            drop(window);
+            show_main_window(app);
+        }
+    }
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, "open", "打开面板", true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, "hide", "隐藏到托盘", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出 Stormpetrel", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_item, &hide_item, &separator, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .menu(&menu)
+        .tooltip("Stormpetrel 暴风海燕")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main_window(app),
+            "hide" => hide_main_window(app),
+            "quit" => {
+                stop_managed_server(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .plugin(tauri_plugin_shell::init())
+        .manage(ServerSupervisor::default())
+        .setup(|app| {
+            match ensure_control_plane(app.handle()) {
+                Ok(Some(child)) => {
+                    if let Some(supervisor) = app.try_state::<ServerSupervisor>() {
+                        if let Ok(mut guard) = supervisor.child.lock() {
+                            *guard = Some(child);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("stormpetrel desktop startup warning: {error}");
+                }
+            }
+            setup_tray(app.handle())?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != MAIN_WINDOW_LABEL {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building the Stormpetrel desktop application");
+
+    app.run(|app, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            stop_managed_server(app);
+        }
+    });
+}

@@ -14,7 +14,10 @@
     "core:install": "bun scripts/install-mihomo.ts",
     "verify": "bun run core:install && bun run typecheck && bun run lint && bun run test && bun run guard && bun run build",
     "check": "bun run verify",
-    "prepare": "git config core.hooksPath .githooks"
+    "prepare": "git config core.hooksPath .githooks",
+    "desktop:server": "bun scripts/build-desktop-server.ts",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build"
   },
   "dependencies": {
     "hono": "4.13.24",
@@ -25,6 +28,7 @@
   },
   "devDependencies": {
     "@hono/bun": "1.0.2",
+    "@tauri-apps/cli": "2.13.1",
     "@types/bun": "1.4.5",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",

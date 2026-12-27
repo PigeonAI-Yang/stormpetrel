@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   apiProblemSchema,
   delayResponseSchema,
+  desktopPingResponseSchema,
   healthResponseSchema,
   overviewResponseSchema,
   pilotClientHeaderName,
@@ -164,6 +165,18 @@ describe("control API", () => {
 
     expect(response.status).toBe(403);
     expect(apiProblemSchema.parse(await response.json()).detail).toContain("Stormpetrel web shell");
+    expect(harness.calls).toHaveLength(0);
+  });
+
+  test("identifies the desktop control plane without probing the mihomo controller", async () => {
+    const harness = createHarness();
+    const response = await api(harness, "/api/desktop/ping");
+
+    expect(response.status).toBe(200);
+    expect(desktopPingResponseSchema.parse(await response.json())).toEqual({
+      application: "stormpetrel",
+      protocol: 1
+    });
     expect(harness.calls).toHaveLength(0);
   });
 
