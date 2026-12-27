@@ -5,10 +5,12 @@ import {
   aiLockGroupName,
   compilePilotConfig,
   dailyAutoGroupName,
+  exitIpProbeGroupName,
+  exitIpProbeRule,
   PilotConfigError,
   proxyGroupName
 } from "../src/core/compiler";
-import { defaultAiLockDomains, type PilotChain, type PilotConfig, type PilotNode } from "../src/shared/pilot";
+import { aiExitIpDriftMessage, defaultAiLockDomains, type PilotChain, type PilotConfig, type PilotNode } from "../src/shared/pilot";
 
 const compiledDocSchema = z.object({
   "mixed-port": z.number().optional(),
@@ -87,7 +89,13 @@ function validConfig(): PilotConfig {
       enabled: true,
       targetId: "chain-main",
       domains: [...defaultAiLockDomains],
-      circuitBreaker: "REJECT"
+      circuitBreaker: "REJECT",
+      pinnedExitIp: null,
+      pinnedExitCountry: null,
+      pinnedAt: null,
+      driftedExitIp: null,
+      driftedExitCountry: null,
+      driftDetectedAt: null
     },
     dailyFailover: {
       primaryId: "direct-main",
@@ -136,7 +144,7 @@ describe("pure pilot compiler", () => {
     ]);
 
     const groups = document["proxy-groups"];
-    expect(groups.map((group) => group.name)).toEqual([aiLockGroupName, dailyAutoGroupName, proxyGroupName]);
+    expect(groups.map((group) => group.name)).toEqual([aiLockGroupName, dailyAutoGroupName, proxyGroupName, exitIpProbeGroupName]);
     expect(groups[0]).toMatchObject({
       type: "fallback",
       proxies: ["Chain Main", "REJECT"]
@@ -152,18 +160,59 @@ describe("pure pilot compiler", () => {
     });
     expect(groups[2]).toMatchObject({ type: "select" });
     expect(groups[2]?.proxies).toEqual(["DAILY-AUTO", "Direct Main", "Chain Main", "DIRECT"]);
+    expect(groups[3]).toMatchObject({
+      type: "select",
+      hidden: true,
+      proxies: ["Direct Main", "Relay Edge", "Landing Exit", "Chain Main"]
+    });
+    expect(document.rules).toContain(exitIpProbeRule);
   });
 
   test("puts AI lock rules before private direct rules and MATCH last", () => {
     const document = compileDocument(validConfig());
 
-    expect(document.rules.slice(0, defaultAiLockDomains.length)).toEqual(
+    expect(document.rules.slice(1, defaultAiLockDomains.length + 1)).toEqual(
       [...defaultAiLockDomains].map((domain) => `DOMAIN-SUFFIX,${domain},AI-LOCK`)
     );
     expect(document.rules).toContain("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve");
     expect(document.rules).toContain("IP-CIDR6,fc00::/7,DIRECT,no-resolve");
     expect(document.rules.at(-1)).toBe("MATCH,PROXY");
     expect(document.rules.indexOf("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")).toBeLessThan(document.rules.length - 1);
+  });
+
+  test("compiles AI domains directly to REJECT and emits a Chinese diagnostic when the pinned exit IP drifts", () => {
+    const config = validConfig();
+    config.aiLock = {
+      ...config.aiLock,
+      pinnedExitIp: "203.0.113.10",
+      pinnedExitCountry: "JP",
+      pinnedAt: "2026-12-27T03:00:00.000Z",
+      driftedExitIp: "198.51.100.20",
+      driftedExitCountry: "US",
+      driftDetectedAt: "2026-12-27T03:05:00.000Z"
+    };
+
+    const compiled = compilePilotConfig(config);
+    const document = compiledDocSchema.parse(parse(compiled.yaml));
+    expect(document.rules.slice(1, defaultAiLockDomains.length + 1)).toEqual(
+      [...defaultAiLockDomains].map((domain) => `DOMAIN-SUFFIX,${domain},REJECT`)
+    );
+    expect(compiled.diagnostics).toEqual([{ stage: "compile", message: aiExitIpDriftMessage }]);
+  });
+
+  test("keeps AI traffic pinned to the AI-LOCK target while the probed exit IP still matches", () => {
+    const config = validConfig();
+    config.aiLock = {
+      ...config.aiLock,
+      pinnedExitIp: "203.0.113.10",
+      pinnedExitCountry: "JP",
+      pinnedAt: "2026-12-27T03:00:00.000Z"
+    };
+
+    const compiled = compilePilotConfig(config);
+    expect(compiled.yaml).toContain("DOMAIN-SUFFIX,openai.com,AI-LOCK");
+    expect(compiled.yaml).not.toContain("DOMAIN-SUFFIX,openai.com,REJECT");
+    expect(compiled.diagnostics).toEqual([]);
   });
 
   test("produces byte-identical deterministic YAML for repeated compiles", () => {
@@ -245,7 +294,7 @@ describe("pure pilot compiler", () => {
     delete aiLock.circuitBreaker;
 
     const document = compileDocument(config);
-    expect(document.rules.slice(0, defaultAiLockDomains.length)).toEqual(
+    expect(document.rules.slice(1, defaultAiLockDomains.length + 1)).toEqual(
       [...defaultAiLockDomains].map((domain) => `DOMAIN-SUFFIX,${domain},AI-LOCK`)
     );
     expect(first(document["proxy-groups"]).proxies).toEqual(["Chain Main", "REJECT"]);
@@ -269,6 +318,10 @@ describe("pure pilot compiler", () => {
     const chainConfig = validConfig();
     chainConfig.chains = [mainChain({ name: "PROXY" })];
     expectPilotError(chainConfig, /reserved mihomo target/);
+
+    const probeCollision = validConfig();
+    probeCollision.nodes = [directNode({ name: exitIpProbeGroupName }), relayNode(), landingNode()];
+    expectPilotError(probeCollision, /reserved mihomo target/);
   });
 
   test("rejects missing, wrong-role, or disabled relay and landing references", () => {

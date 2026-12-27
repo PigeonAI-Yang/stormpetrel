@@ -7,6 +7,8 @@ import {
   MihomoKernelSupervisor,
   minimalManagedConfigYaml,
   prepareManagedConfigYaml,
+  type NetworkFingerprintProvider,
+  type SupervisorHealthProbe,
   type SupervisorSpawn
 } from "../src/mihomo/supervisor";
 
@@ -74,6 +76,9 @@ async function createHarness(options: {
   readonly startupGraceMs?: number;
   readonly baseBackoffMs?: number;
   readonly sleep?: (milliseconds: number) => Promise<void>;
+  readonly now?: () => Date;
+  readonly healthProbe?: SupervisorHealthProbe;
+  readonly networkFingerprintProvider?: NetworkFingerprintProvider;
 } = {}) {
   const directory = await createTempDirectory();
   const runtimeDir = path.join(directory, "runtime");
@@ -95,7 +100,11 @@ async function createHarness(options: {
     stableResetMs: 5000,
     spawnProcess,
     ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
-    now: () => new Date("2026-12-27T08:00:00.000Z")
+    now: options.now ?? (() => new Date("2026-12-27T08:00:00.000Z")),
+    recoveryWatchIntervalMs: 1000,
+    timeJumpThresholdMs: 500,
+    ...(options.healthProbe === undefined ? {} : { healthProbe: options.healthProbe }),
+    ...(options.networkFingerprintProvider === undefined ? {} : { networkFingerprintProvider: options.networkFingerprintProvider })
   });
   supervisors.push(supervisor);
   return { supervisor, runtimeDir, spawns };
@@ -166,7 +175,7 @@ describe("managed mihomo kernel supervisor", () => {
   });
 
   test("rolls back to last-known-good when a validated config crashes inside the startup grace window", async () => {
-    const harness = await createHarness();
+    const harness = await createHarness({ startupGraceMs: 700 });
     await harness.supervisor.applyConfig(validConfig("stable-config"));
 
     const result = await harness.supervisor.applyConfig(validConfig("crash-at-start"));
@@ -193,13 +202,84 @@ describe("managed mihomo kernel supervisor", () => {
     await harness.supervisor.applyConfig(validConfig("crash-after-grace"));
     expect(harness.supervisor.status().running).toBe(true);
 
-    await waitFor(() => harness.supervisor.status().restartCount === 2 && harness.supervisor.status().notice?.includes("意外退出后已自动重启") === true);
+    await waitFor(() => harness.supervisor.status().restartCount === 2 && harness.supervisor.status().notice?.includes("意外退出后已自动重启") === true, 4000);
 
     expect(sleeps).toEqual([6, 12]);
     const status = harness.supervisor.status();
     expect(status).toMatchObject({ health: "running", restartCount: 2, consecutiveFailureCount: 2 });
     expect(status.lastExitReason).toContain("exit code 7");
     expect(status.notice).toContain("意外退出后已自动重启");
+  });
+
+  test("detects a sleep/wake wall-clock jump and recovers an unhealthy kernel with last-known-good", async () => {
+    let currentMs = Date.parse("2026-12-27T08:00:00.000Z");
+    const harness = await createHarness({
+      now: () => new Date(currentMs),
+      healthProbe: async () => {
+        await Promise.resolve();
+        return false;
+      },
+      networkFingerprintProvider: () => "network-a"
+    });
+    await harness.supervisor.applyConfig(validConfig("sleep-recovery-config"));
+    const spawnCountBeforeRecovery = harness.spawns.length;
+
+    currentMs += 10000;
+    await harness.supervisor.checkRecoveryNow();
+
+    const status = harness.supervisor.status();
+    expect(status).toMatchObject({
+      health: "running",
+      running: true,
+      recoveryCount: 1,
+      lastRecoveryReason: "sleep-wake",
+      lastRecoveryAt: new Date(currentMs).toISOString()
+    });
+    expect(status.restartCount).toBe(1);
+    expect(status.notice).toContain("检测到系统休眠/唤醒时间跳变");
+    expect(status.notice).toContain("自动恢复");
+    expect(harness.spawns.length).toBeGreaterThan(spawnCountBeforeRecovery);
+    expect(await readFile(path.join(harness.runtimeDir, "active.yaml"), "utf8")).toContain("sleep-recovery-config");
+  });
+
+  test("detects network interface fingerprint changes and only recovers when the controller is unhealthy", async () => {
+    let currentMs = Date.parse("2026-12-27T08:00:00.000Z");
+    let fingerprint = "network-a";
+    let controllerHealthy = true;
+    const harness = await createHarness({
+      now: () => new Date(currentMs),
+      healthProbe: async () => {
+        await Promise.resolve();
+        return controllerHealthy;
+      },
+      networkFingerprintProvider: () => fingerprint
+    });
+    await harness.supervisor.applyConfig(validConfig("network-recovery-config"));
+
+    currentMs += 1000;
+    await harness.supervisor.checkRecoveryNow();
+    fingerprint = "network-b";
+    currentMs += 1000;
+    await harness.supervisor.checkRecoveryNow();
+    expect(harness.supervisor.status().recoveryCount).toBe(0);
+
+    fingerprint = "network-c";
+    controllerHealthy = false;
+    currentMs += 1000;
+    await harness.supervisor.checkRecoveryNow();
+
+    const status = harness.supervisor.status();
+    expect(status).toMatchObject({
+      health: "running",
+      running: true,
+      recoveryCount: 1,
+      lastRecoveryReason: "network-change",
+      lastRecoveryAt: new Date(currentMs).toISOString()
+    });
+    expect(status.restartCount).toBe(1);
+    expect(status.notice).toContain("检测到网络接口变化");
+    expect(status.notice).toContain("自动恢复");
+    expect(await readFile(path.join(harness.runtimeDir, "active.yaml"), "utf8")).toContain("network-recovery-config");
   });
 
   test("explicit rollback restores last-known-good, restarts the kernel, and reports validation details", async () => {

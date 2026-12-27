@@ -62,7 +62,13 @@ function realCoreConfig(): PilotConfig {
       enabled: true,
       targetId: "chain-main",
       domains: [...defaultAiLockDomains],
-      circuitBreaker: "REJECT"
+      circuitBreaker: "REJECT",
+      pinnedExitIp: null,
+      pinnedExitCountry: null,
+      pinnedAt: null,
+      driftedExitIp: null,
+      driftedExitCountry: null,
+      driftDetectedAt: null
     },
     dailyFailover: {
       primaryId: "direct-main",

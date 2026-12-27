@@ -75,7 +75,13 @@ function workflowConfig(): PilotConfig {
       enabled: false,
       targetId: "chain-main",
       domains: ["openai.com", "chatgpt.com", "claude.ai"],
-      circuitBreaker: "REJECT"
+      circuitBreaker: "REJECT",
+      pinnedExitIp: null,
+      pinnedExitCountry: null,
+      pinnedAt: null,
+      driftedExitIp: null,
+      driftedExitCountry: null,
+      driftDetectedAt: null
     },
     dailyFailover: {
       primaryId: "direct-main",
@@ -111,6 +117,7 @@ async function createHarness(dependencies: Omit<AppDependencies, "pilotStorePath
   });
   const app = createApp({
     pilotStorePath,
+    pilotConfigPath: path.join(directory, "config.yaml"),
     now: () => new Date("2026-12-27T10:00:00.000Z"),
     ...dependencies
   });

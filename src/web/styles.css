@@ -988,6 +988,38 @@ code {
   color: var(--danger);
 }
 
+.ai-drift-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 16px 14px;
+  border: 1px solid var(--danger-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.ai-drift-alert strong,
+.ai-drift-alert span {
+  display: block;
+}
+
+.ai-drift-alert strong {
+  font-size: 0.82rem;
+}
+
+.ai-drift-alert span {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.ai-drift-alert button {
+  flex: none;
+}
+
 .lock-status-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
