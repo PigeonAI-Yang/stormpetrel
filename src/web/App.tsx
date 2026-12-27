@@ -1,179 +1,144 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { ControllerSettings } from "../shared/control-plane";
 import type { UpdatePilotRuntimeSettingsRequest } from "../shared/pilot";
-import {
-  createPilotClient,
-  loadControllerSettings,
-  saveControllerSettings
-} from "./api";
-import { AdvancedView } from "./components/AdvancedView";
-import { MachineStatusPanel } from "./components/MachineStatusPanel";
-import { PilotControlCenter } from "./components/PilotControlCenter";
-import { RuntimeStatusPanel } from "./components/RuntimeStatusPanel";
-import { SettingsPanel } from "./components/SettingsPanel";
+import { createPilotClient, loadControllerSettings, saveControllerSettings } from "./api";
+import { NodesPage } from "./components/NodesPage";
+import { OverviewPage } from "./components/OverviewPage";
+import { PreviewHost } from "./components/PreviewHost";
+import { RoutingPage } from "./components/RoutingPage";
+import { SettingsPage } from "./components/SettingsPage";
+import { Sidebar } from "./components/Sidebar";
+import { WorkspaceHeader } from "./components/WorkspaceHeader";
 import { usePolling } from "./hooks";
+import type { WorkspaceTab } from "./navigation";
+import { useNodeChecks } from "./useNodeChecks";
+import { usePilotWorkflow } from "./usePilotWorkflow";
+import { useTheme } from "./useTheme";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "未知错误";
 }
 
 export default function App() {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
   const [settings, setSettings] = useState<ControllerSettings>(() => loadControllerSettings());
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [checkingAll, setCheckingAll] = useState(false);
-  const [pendingNodeIds, setPendingNodeIds] = useState<ReadonlySet<string>>(new Set());
-  const [actionError, setActionError] = useState<string | null>(null);
-  const autoCheckStarted = useRef(false);
-
+  const theme = useTheme();
   const client = useMemo(() => createPilotClient(settings), [settings]);
   const health = usePolling(useCallback(() => client.health(), [client]), 3000);
   const model = usePolling(useCallback(() => client.pilotModel(), [client]), 10000);
   const runtime = usePolling(useCallback(() => client.pilotRuntime(), [client]), 3000);
   const reloadModel = model.reload;
   const reloadRuntime = runtime.reload;
-
-  const finishNodeChecks = useCallback((nodeIds: readonly string[] | undefined) => {
-    if (nodeIds === undefined) {
-      setCheckingAll(false);
-      return;
-    }
-    setPendingNodeIds((previous) => {
-      const next = new Set(previous);
-      for (const nodeId of nodeIds) {
-        next.delete(nodeId);
-      }
-      return next;
-    });
-  }, []);
-
-  const checkNodes = useCallback((nodeIds?: readonly string[]) => {
-    setActionError(null);
-    if (nodeIds === undefined) {
-      setCheckingAll(true);
-    } else {
-      setPendingNodeIds((previous) => {
-        const next = new Set(previous);
-        for (const nodeId of nodeIds) {
-          next.add(nodeId);
-        }
-        return next;
-      });
-    }
-    void client.checkPilotNodes(nodeIds)
-      .then(() => reloadModel())
-      .catch((error: unknown) => setActionError(errorMessage(error)))
-      .finally(() => finishNodeChecks(nodeIds));
-  }, [client, finishNodeChecks, reloadModel]);
-
-  useEffect(() => {
-    const currentModel = model.state.data?.model;
-    if (currentModel == null || autoCheckStarted.current) {
-      return;
-    }
-    autoCheckStarted.current = true;
-    const hasUncheckedNode = currentModel.config.nodes.some((node) => currentModel.statuses[node.id] === undefined);
-    if (hasUncheckedNode) {
-      checkNodes();
-    }
-  }, [checkNodes, model.state.data]);
-
-  const importClash = useCallback(() => {
-    setActionError(null);
-    setImporting(true);
-    void client.importClash()
-      .then(() => {
-        autoCheckStarted.current = false;
-        reloadModel();
-      })
-      .catch((error: unknown) => setActionError(errorMessage(error)))
-      .finally(() => setImporting(false));
-  }, [client, reloadModel]);
+  const workflow = usePilotWorkflow({ client, onModelChanged: reloadModel, onRuntimeChanged: reloadRuntime });
+  const nodeChecks = useNodeChecks({ client, modelData: model.state.data, reloadModel });
 
   function saveSettings(nextSettings: ControllerSettings): void {
     saveControllerSettings(nextSettings);
     setSettings(nextSettings);
-    setSettingsOpen(false);
   }
 
   const saveRuntimeSettings = useCallback((input: UpdatePilotRuntimeSettingsRequest) => {
-    setActionError(null);
+    nodeChecks.setActionError(null);
     void client.updatePilotSettings(input)
       .then(() => reloadRuntime())
-      .catch((error: unknown) => setActionError(errorMessage(error)));
-  }, [client, reloadRuntime]);
+      .catch((error: unknown) => nodeChecks.setActionError(errorMessage(error)));
+  }, [client, nodeChecks, reloadRuntime]);
 
   const controller = health.state.data?.controller;
-  const controllerConnected = controller === undefined
-    ? null
-    : controller.connected
-      ? true
-      : false;
-  const controllerText = controller?.connected === true
-    ? `控制器已连接 · ${controller.mode}`
-    : controllerConnected === false
-      ? "控制器离线"
-      : "正在连接控制器";
+  const controllerConnected = controller === undefined ? null : controller.connected;
+  const pilotModel = model.state.data?.model ?? null;
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">SP</div>
-          <div>
-            <strong>Stormpetrel 暴风海燕</strong>
-            <span>简单中文代理面板</span>
+      <Sidebar
+        activeTab={activeTab}
+        controllerConnected={controllerConnected}
+        runtime={runtime.state.data}
+        themePreference={theme.preference}
+        onTabChange={setActiveTab}
+        onThemeChange={theme.setPreference}
+      />
+      <main className="main-workspace">
+        <WorkspaceHeader
+          tab={activeTab}
+          canPreview={pilotModel !== null}
+          busy={workflow.busy}
+          busyAction={workflow.busyAction}
+          rollbackAvailable={workflow.rollbackAvailable}
+          onPreview={workflow.showPreview}
+          onRollback={workflow.rollback}
+        />
+        <div className="content-viewport">
+          <div className="page-container">
+            {nodeChecks.actionError === null ? null : <div className="action-error page-action-error" role="alert">{nodeChecks.actionError}</div>}
+            {workflow.error === null ? null : <div className="action-error page-action-error" role="alert">{workflow.error}</div>}
+            {workflow.notice === null ? null : <div className="workflow-notice page-notice" role="status">{workflow.notice}</div>}
+
+            {activeTab === "overview" ? (
+              <OverviewPage
+                model={pilotModel}
+                runtime={runtime.state.data}
+                controller={controller}
+                importing={nodeChecks.importing}
+                checkingAll={nodeChecks.checkingAll}
+                busy={workflow.busy}
+                onNavigate={setActiveTab}
+                onImport={nodeChecks.importClash}
+                onCheckAll={() => nodeChecks.checkNodes()}
+                onPreview={workflow.showPreview}
+                onToggleAiLock={(enabled) => workflow.updateAiLock({ enabled })}
+              />
+            ) : null}
+            {activeTab === "routing" ? (
+              <RoutingPage
+                model={pilotModel}
+                runtime={runtime.state.data}
+                busy={workflow.busy}
+                importing={nodeChecks.importing}
+                onImport={nodeChecks.importClash}
+                onCreateChain={workflow.createChain}
+                onUpdateChain={workflow.updateChain}
+                onDeleteChain={workflow.deleteChain}
+                onUpdateNode={workflow.updateNode}
+                onUpdateAiLock={workflow.updateAiLock}
+                onUpdateDailyFailover={workflow.updateDailyFailover}
+              />
+            ) : null}
+            {activeTab === "nodes" ? (
+              <NodesPage
+                state={model.state}
+                controllerConnected={controllerConnected}
+                importing={nodeChecks.importing}
+                checkingAll={nodeChecks.checkingAll}
+                mutating={workflow.busy}
+                pendingNodeIds={nodeChecks.pendingNodeIds}
+                onImport={nodeChecks.importClash}
+                onCheckAll={() => nodeChecks.checkNodes()}
+                onCheckNode={(nodeId) => nodeChecks.checkNodes([nodeId])}
+                onUpdateNode={workflow.updateNode}
+              />
+            ) : null}
+            {activeTab === "settings" ? (
+              <SettingsPage
+                client={client}
+                initialSettings={settings}
+                runtimeState={runtime.state}
+                onSave={saveSettings}
+                onSaveRuntime={saveRuntimeSettings}
+              />
+            ) : null}
           </div>
         </div>
-        <div className="topbar-status">
-          <span className={controllerConnected === true ? "connection-pill connection-ok" : "connection-pill connection-bad"}>
-            {controllerText}
-          </span>
-          <button type="button" className="button-secondary" onClick={() => setAdvancedOpen((open) => !open)}>
-            {advancedOpen ? "返回机器状态" : "高级视图"}
-          </button>
-          <button type="button" className="button-secondary" onClick={() => setSettingsOpen(true)}>控制器设置</button>
-        </div>
-      </header>
-
-      {settingsOpen ? (
-        <SettingsPanel
-          initialSettings={settings}
-          runtimeSettings={runtime.state.data?.settings ?? null}
-          onSave={saveSettings}
-          onSaveRuntime={saveRuntimeSettings}
-          onClose={() => setSettingsOpen(false)}
-        />
-      ) : null}
-      {actionError === null ? null : <div className="action-error page-action-error" role="alert">{actionError}</div>}
-
-      {advancedOpen ? (
-        <AdvancedView client={client} />
-      ) : (
-        <main className="dashboard-grid">
-          <RuntimeStatusPanel state={runtime.state} />
-          {model.state.data?.model == null ? null : (
-            <PilotControlCenter
-              client={client}
-              model={model.state.data.model}
-              runtime={runtime.state.data}
-              onModelChanged={reloadModel}
-              onRuntimeChanged={reloadRuntime}
-            />
-          )}
-          <MachineStatusPanel
-            state={model.state}
-            controllerConnected={controllerConnected}
-            importing={importing}
-            checkingAll={checkingAll}
-            pendingNodeIds={pendingNodeIds}
-            onImport={importClash}
-            onCheckAll={() => checkNodes()}
-            onCheckNode={(nodeId) => checkNodes([nodeId])}
-          />
-        </main>
-      )}
+      </main>
+      <PreviewHost
+        open={workflow.previewOpen}
+        preview={workflow.preview}
+        applying={workflow.applying}
+        applyResult={workflow.applyResult}
+        applyError={workflow.applyError}
+        onClose={workflow.closePreview}
+        onApply={workflow.applyPreview}
+      />
     </div>
   );
 }

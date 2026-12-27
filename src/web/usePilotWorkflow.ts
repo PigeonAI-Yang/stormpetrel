@@ -3,39 +3,48 @@ import type {
   ApplyResponse,
   CreatePilotChainRequest,
   PilotPreviewResponse,
-  PilotPublicModel,
-  PilotRuntimeResponse,
   UpdateAiLockRequest,
   UpdateDailyFailoverRequest,
   UpdatePilotChainRequest,
   UpdatePilotNodeRequest
-} from "../../shared/pilot";
-import type { PilotClient } from "../api";
-import { usePolling } from "../hooks";
-import { AiLockPanel } from "./AiLockPanel";
-import { ChainBuilder } from "./ChainBuilder";
-import { FailoverPanel } from "./FailoverPanel";
-import { PreviewDrawer } from "./PreviewDrawer";
-
-interface PilotControlCenterProps {
-  readonly client: PilotClient;
-  readonly model: PilotPublicModel;
-  readonly runtime: PilotRuntimeResponse | null;
-  readonly onModelChanged: () => void;
-  readonly onRuntimeChanged: () => void;
-}
+} from "../shared/pilot";
+import type { PilotClient } from "./api";
+import { usePolling } from "./hooks";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "未知错误";
 }
 
-export function PilotControlCenter({
-  client,
-  model,
-  runtime,
-  onModelChanged,
-  onRuntimeChanged
-}: PilotControlCenterProps) {
+interface UsePilotWorkflowInput {
+  readonly client: PilotClient;
+  readonly onModelChanged: () => void;
+  readonly onRuntimeChanged: () => void;
+}
+
+export interface PilotWorkflow {
+  readonly busy: boolean;
+  readonly busyAction: string | null;
+  readonly error: string | null;
+  readonly notice: string | null;
+  readonly preview: PilotPreviewResponse | null;
+  readonly previewOpen: boolean;
+  readonly applying: boolean;
+  readonly applyResult: ApplyResponse | null;
+  readonly applyError: string | null;
+  readonly rollbackAvailable: boolean;
+  readonly showPreview: () => void;
+  readonly closePreview: () => void;
+  readonly applyPreview: () => void;
+  readonly rollback: () => void;
+  readonly createChain: (input: CreatePilotChainRequest) => void;
+  readonly updateChain: (chainId: string, input: UpdatePilotChainRequest) => void;
+  readonly deleteChain: (chainId: string) => void;
+  readonly updateNode: (nodeId: string, input: UpdatePilotNodeRequest) => void;
+  readonly updateAiLock: (input: UpdateAiLockRequest) => void;
+  readonly updateDailyFailover: (input: UpdateDailyFailoverRequest) => void;
+}
+
+export function usePilotWorkflow({ client, onModelChanged, onRuntimeChanged }: UsePilotWorkflowInput): PilotWorkflow {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -45,6 +54,7 @@ export function PilotControlCenter({
   const [applyResult, setApplyResult] = useState<ApplyResponse | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
   const rollbackStatus = usePolling(useCallback(() => client.rollbackStatus(), [client]), 5000);
+  const reloadRollbackStatus = rollbackStatus.reload;
   const busy = busyAction !== null || applying;
 
   const invalidatePreview = useCallback(() => {
@@ -83,6 +93,10 @@ export function PilotControlCenter({
       .finally(() => setBusyAction(null));
   }, [client]);
 
+  const closePreview = useCallback(() => {
+    setPreviewOpen(false);
+  }, []);
+
   const applyPreview = useCallback(() => {
     if (!preview?.validation.valid) {
       return;
@@ -95,11 +109,11 @@ export function PilotControlCenter({
         setApplyResult(result);
         setNotice(result.applied ? "配置已应用并热重载。" : "配置应用未完成，请查看预览中的诊断。");
         onRuntimeChanged();
-        rollbackStatus.reload();
+        reloadRollbackStatus();
       })
       .catch((applyFailure: unknown) => setApplyError(errorMessage(applyFailure)))
       .finally(() => setApplying(false));
-  }, [client, onRuntimeChanged, preview, rollbackStatus]);
+  }, [client, onRuntimeChanged, preview, reloadRollbackStatus]);
 
   const rollback = useCallback(() => {
     setBusyAction("rollback");
@@ -109,11 +123,11 @@ export function PilotControlCenter({
       .then((result) => {
         setNotice(result.rolledBack ? "已回退到上次可用配置。" : "没有找到可回退的备份，当前配置未被修改。");
         onRuntimeChanged();
-        rollbackStatus.reload();
+        reloadRollbackStatus();
       })
       .catch((rollbackError: unknown) => setError(errorMessage(rollbackError)))
       .finally(() => setBusyAction(null));
-  }, [client, onRuntimeChanged, rollbackStatus]);
+  }, [client, onRuntimeChanged, reloadRollbackStatus]);
 
   const createChain = useCallback((input: CreatePilotChainRequest) => {
     mutate("create-chain", "中转链已保存。请先生成预览，再确认应用到内核。", () => client.createChain(input));
@@ -134,58 +148,26 @@ export function PilotControlCenter({
     mutate("daily-failover", "日常自动切备用设置已保存。", () => client.updateDailyFailover(input));
   }, [client, mutate]);
 
-  const rollbackAvailable = rollbackStatus.state.data?.available === true;
-  return (
-    <section className="panel-section workflow-center" aria-labelledby="workflow-center-title">
-      <div className="panel-heading workflow-heading">
-        <div>
-          <p className="section-kicker">中文控制工作台</p>
-          <h2 id="workflow-center-title">链路、锁区与自动切换</h2>
-          <p className="muted-line">所有修改先保存为候选配置；点“预览变更”确认无密钥泄露且通过 mihomo 校验后才应用。</p>
-        </div>
-        <div className="heading-actions">
-          {rollbackAvailable ? (
-            <button type="button" className="button-danger" disabled={busy} onClick={rollback}>
-              {busyAction === "rollback" ? "正在回退…" : "一键回退到上次可用配置"}
-            </button>
-          ) : null}
-          <button type="button" className="button-primary" disabled={busy} onClick={showPreview}>
-            {busyAction === "preview" ? "正在生成预览…" : "预览变更"}
-          </button>
-        </div>
-      </div>
-
-      {error === null ? null : <div className="inline-error" role="alert">{error}</div>}
-      {notice === null ? null : <div className="workflow-notice" role="status">{notice}</div>}
-
-      <div className="workflow-grid">
-        <ChainBuilder
-          config={model.config}
-          busy={busy}
-          onCreateChain={createChain}
-          onUpdateChain={updateChain}
-          onDeleteChain={deleteChain}
-          onUpdateNode={updateNode}
-        />
-        <div className="workflow-side">
-          <AiLockPanel config={model.config} runtime={runtime} busy={busy} onUpdate={updateAiLock} />
-          <FailoverPanel config={model.config} runtime={runtime} busy={busy} onUpdate={updateDailyFailover} />
-        </div>
-      </div>
-
-      {previewOpen && preview !== null ? (
-        <>
-          <button type="button" className="preview-backdrop" aria-label="关闭预览" onClick={() => setPreviewOpen(false)} />
-          <PreviewDrawer
-            preview={preview}
-            applying={applying}
-            applyResult={applyResult}
-            applyError={applyError}
-            onClose={() => setPreviewOpen(false)}
-            onApply={applyPreview}
-          />
-        </>
-      ) : null}
-    </section>
-  );
+  return {
+    busy,
+    busyAction,
+    error,
+    notice,
+    preview,
+    previewOpen,
+    applying,
+    applyResult,
+    applyError,
+    rollbackAvailable: rollbackStatus.state.data?.available === true,
+    showPreview,
+    closePreview,
+    applyPreview,
+    rollback,
+    createChain,
+    updateChain,
+    deleteChain,
+    updateNode,
+    updateAiLock,
+    updateDailyFailover
+  };
 }

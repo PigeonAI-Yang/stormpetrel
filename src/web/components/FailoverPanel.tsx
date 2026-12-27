@@ -48,7 +48,7 @@ export function FailoverPanel({ config, runtime, busy, onUpdate }: FailoverPanel
     <section className="workflow-card" aria-labelledby="daily-failover-title">
       <div className="workflow-card-heading">
         <div>
-          <p className="section-kicker">核心能力 2</p>
+          <p className="section-kicker">自动备援</p>
           <h3 id="daily-failover-title">日常流量自动切备用</h3>
           <p>主节点挂掉时，mihomo 会按下面的顺序自动切到备用节点，日常上网不断网。</p>
         </div>
