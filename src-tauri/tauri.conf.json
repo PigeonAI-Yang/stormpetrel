@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Stormpetrel",
+  "version": "0.1.0",
+  "identifier": "io.github.pigeonai-yang.stormpetrel",
+  "build": {
+    "beforeDevCommand": "bun run build && bun run desktop:server && bun run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "bun run build && bun run desktop:server",
+    "frontendDist": "http://127.0.0.1:8787"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Stormpetrel 暴风海燕",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 980,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "shortDescription": "本机优先的中文 mihomo 控制面板",
+    "longDescription": "Stormpetrel 是一个本机优先的中文代理控制面板，桌面版提供系统托盘常驻、窗口恢复和托管本机控制服务。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../dist/web/": "web/"
+    },
+    "externalBin": [
+      "binaries/stormpetrel-server"
+    ]
+  }
+}

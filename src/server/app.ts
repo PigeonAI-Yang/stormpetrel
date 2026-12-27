@@ -3,6 +3,7 @@ import type { Context } from "hono";
 import type { z } from "zod";
 import {
   connectionsResponseSchema,
+  desktopPingResponseSchema,
   healthResponseSchema,
   overviewResponseSchema,
   proxiesResponseSchema,
@@ -172,6 +173,10 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     }
     await next();
     return undefined;
+  });
+
+  app.get("/api/desktop/ping", () => {
+    return jsonResponse(desktopPingResponseSchema, { application: "stormpetrel", protocol: 1 });
   });
 
   app.get("/api/health", async (context) => {
