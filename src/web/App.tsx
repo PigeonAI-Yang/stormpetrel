@@ -8,6 +8,7 @@ import {
 } from "./api";
 import { AdvancedView } from "./components/AdvancedView";
 import { MachineStatusPanel } from "./components/MachineStatusPanel";
+import { PilotControlCenter } from "./components/PilotControlCenter";
 import { RuntimeStatusPanel } from "./components/RuntimeStatusPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { usePolling } from "./hooks";
@@ -152,6 +153,15 @@ export default function App() {
       ) : (
         <main className="dashboard-grid">
           <RuntimeStatusPanel state={runtime.state} />
+          {model.state.data?.model == null ? null : (
+            <PilotControlCenter
+              client={client}
+              model={model.state.data.model}
+              runtime={runtime.state.data}
+              onModelChanged={reloadModel}
+              onRuntimeChanged={reloadRuntime}
+            />
+          )}
           <MachineStatusPanel
             state={model.state}
             controllerConnected={controllerConnected}

@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { randomUUID } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import type { z } from "zod";
 import {
   connectionsResponseSchema,
@@ -24,22 +26,38 @@ import {
 import {
   applyPilotRequestSchema,
   applyResponseSchema,
+  chainMutationResponseSchema,
   checkPilotNodesRequestSchema,
   checkPilotNodesResponseSchema,
   compileResponseSchema,
+  createPilotChainRequestSchema,
   importClashRequestSchema,
   importClashResponseSchema,
+  nodeMutationResponseSchema,
   pilotConfigSchema,
+  pilotModelMutationResponseSchema,
   pilotModelResponseSchema,
+  pilotPreviewResponseSchema,
+  previewPilotRequestSchema,
   probeNodesRequestSchema,
   probeNodesResponseSchema,
+  rollbackAvailabilityResponseSchema,
+  rollbackPilotRequestSchema,
+  rollbackPilotResponseSchema,
+  updateAiLockRequestSchema,
+  updateDailyFailoverRequestSchema,
+  updatePilotChainRequestSchema,
+  updatePilotNodeRequestSchema,
+  updatePilotRuntimeSettingsRequestSchema,
   validateResponseSchema,
   pilotRuntimeResponseSchema,
   pilotRuntimeSettingsResponseSchema,
-  updatePilotRuntimeSettingsRequestSchema,
+  type PilotChain,
+  type PilotConfig,
   type PilotStore
 } from "../shared/pilot";
 import { compilePilotConfig, PilotConfigError } from "../core/compiler";
+import { createPilotPreview } from "./preview";
 import { ClashImportFormatError, importClashProfile } from "../core/import-clash";
 import { resolveClashProfile, type ClashProfileResolver } from "./clash-profile";
 import { HttpInputError, UpstreamError, errorMessage } from "./errors";
@@ -50,6 +68,7 @@ import { probeNodes, type ExitIpFetcher } from "./probe";
 import {
   applyConfigYaml,
   defaultPilotConfigPath,
+  rollbackConfigFile,
   validateConfigYaml,
   type ConfigReloader,
   type CoreTestRunner
@@ -160,6 +179,128 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     return new MihomoClient(target, {});
   }
 
+  async function requirePilotStore(): Promise<PilotStore> {
+    const store = await loadPilotStore(pilotStorePath);
+    if (store === null) {
+      throw new HttpInputError("还没有导入机器，请先导入 Clash 配置");
+    }
+    return store;
+  }
+
+  async function saveValidatedConfig(store: PilotStore, config: PilotConfig): Promise<PilotStore> {
+    compilePilotConfig(config);
+    return savePilotStore(pilotStorePath, { ...store, config });
+  }
+
+  function automaticChainName(config: PilotConfig, relayName: string | null, landingName: string): string {
+    const usedNames = new Set([
+      ...config.nodes.map((node) => node.name),
+      ...config.chains.map((chain) => chain.name)
+    ]);
+    const base = `${relayName ?? "直连"} → ${landingName}`.slice(0, 220);
+    if (!usedNames.has(base)) {
+      return base;
+    }
+    for (let suffix = 2; suffix < 1000; suffix += 1) {
+      const candidate = `${base}（${suffix}）`.slice(0, 256);
+      if (!usedNames.has(candidate)) {
+        return candidate;
+      }
+    }
+    throw new HttpInputError("无法自动分配唯一的链路名称");
+  }
+
+  function withEndpointRoles(config: PilotConfig, chain: PilotChain): PilotConfig {
+    return {
+      ...config,
+      nodes: config.nodes.map((node) => {
+        if (node.id === chain.relayNodeId) {
+          return { ...node, role: "relay" };
+        }
+        if (node.id === chain.landingNodeId) {
+          return { ...node, role: "landing" };
+        }
+        return node;
+      })
+    };
+  }
+
+  function repairPolicyTargets(config: PilotConfig, preferredChainId: string): PilotConfig {
+    const validTargets = new Set([
+      ...config.nodes.filter((node) => node.enabled && node.role !== "relay").map((node) => node.id),
+      ...config.chains.filter((chain) => chain.enabled).map((chain) => chain.id)
+    ]);
+    const aiTargetId = validTargets.has(config.aiLock.targetId) ? config.aiLock.targetId : preferredChainId;
+    const primaryId = validTargets.has(config.dailyFailover.primaryId) ? config.dailyFailover.primaryId : preferredChainId;
+    const backupIds: string[] = [];
+    for (const backupId of config.dailyFailover.backupIds) {
+      const repaired = validTargets.has(backupId) ? backupId : preferredChainId;
+      if (repaired !== primaryId && validTargets.has(repaired) && !backupIds.includes(repaired)) {
+        backupIds.push(repaired);
+      }
+    }
+    return {
+      ...config,
+      aiLock: { ...config.aiLock, targetId: aiTargetId },
+      dailyFailover: { ...config.dailyFailover, primaryId, backupIds }
+    };
+  }
+
+  function mergeAiLock(store: PilotStore, body: {
+    readonly enabled?: boolean | undefined;
+    readonly targetId?: string | undefined;
+    readonly domains?: readonly string[] | undefined;
+  }): PilotConfig {
+    const aiLock = { ...store.config.aiLock };
+    if (body.enabled !== undefined) {
+      aiLock.enabled = body.enabled;
+    }
+    if (body.targetId !== undefined) {
+      aiLock.targetId = body.targetId;
+    }
+    if (body.domains !== undefined) {
+      aiLock.domains = [...body.domains];
+    }
+    return { ...store.config, aiLock };
+  }
+
+  function mergeDailyFailover(store: PilotStore, body: {
+    readonly primaryId?: string | undefined;
+    readonly backupIds?: readonly string[] | undefined;
+    readonly healthCheckUrl?: string | undefined;
+    readonly intervalSec?: number | undefined;
+    readonly toleranceMs?: number | undefined;
+  }): PilotConfig {
+    const dailyFailover = { ...store.config.dailyFailover };
+    if (body.primaryId !== undefined) {
+      dailyFailover.primaryId = body.primaryId;
+    }
+    if (body.backupIds !== undefined) {
+      dailyFailover.backupIds = [...body.backupIds];
+    }
+    if (body.healthCheckUrl !== undefined) {
+      dailyFailover.healthCheckUrl = body.healthCheckUrl;
+    }
+    if (body.intervalSec !== undefined) {
+      dailyFailover.intervalSec = body.intervalSec;
+    }
+    if (body.toleranceMs !== undefined) {
+      dailyFailover.toleranceMs = body.toleranceMs;
+    }
+    return { ...store.config, dailyFailover };
+  }
+
+  async function readConfigIfExists(filePath: string): Promise<string> {
+    try {
+      return await readFile(filePath, "utf8");
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+        return "";
+      }
+      throw error;
+    }
+  }
+
   app.onError((error) => {
     if (error instanceof HttpInputError) {
       return problemResponse(error.status, "invalid request", error.message);
@@ -189,8 +330,23 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     return jsonResponse(desktopPingResponseSchema, { application: "stormpetrel", protocol: 1 });
   });
 
-  app.get("/api/pilot/runtime", async () => {
-    return jsonResponse(pilotRuntimeResponseSchema, await runtimeService.runtimeResponse());
+  app.get("/api/pilot/runtime", async (context) => {
+    const runtime = await runtimeService.runtimeResponse();
+    const watchedGroups = new Set(["AI-LOCK", "DAILY-AUTO", "PROXY"]);
+    let proxyGroups: { name: string; now: string | null; alive: boolean | null }[] = [];
+    try {
+      const proxies = await (await clientFor(context)).proxies();
+      proxyGroups = proxies
+        .filter((proxy) => watchedGroups.has(proxy.name))
+        .map((proxy) => ({
+          name: proxy.name,
+          now: proxy.now ?? null,
+          alive: proxy.history.length === 0 ? null : proxy.alive
+        }));
+    } catch {
+      proxyGroups = [];
+    }
+    return jsonResponse(pilotRuntimeResponseSchema, { ...runtime, proxyGroups });
   });
 
   app.get("/api/pilot/settings", async () => {
@@ -257,6 +413,131 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     return jsonResponse(pilotModelResponseSchema, {
       model: store === null ? null : toPublicPilotModel(store)
     });
+  });
+
+  app.post("/api/pilot/chains", async (context) => {
+    const body = await parseJsonBody(context, createPilotChainRequestSchema);
+    const store = await requirePilotStore();
+    const landing = store.config.nodes.find((node) => node.id === body.landingNodeId);
+    if (landing === undefined) {
+      throw new HttpInputError("落地机不在已导入的模型中");
+    }
+    const relay = body.relayNodeId === undefined
+      ? undefined
+      : store.config.nodes.find((node) => node.id === body.relayNodeId);
+    if (body.relayNodeId !== undefined && relay === undefined) {
+      throw new HttpInputError("中转机不在已导入的模型中");
+    }
+
+    const chain: PilotChain = {
+      id: `chain-${randomUUID()}`,
+      name: body.name ?? automaticChainName(store.config, relay?.name ?? null, landing.name),
+      landingNodeId: body.landingNodeId,
+      enabled: body.enabled,
+      ...(body.relayNodeId === undefined ? {} : { relayNodeId: body.relayNodeId })
+    };
+    const configWithRoles = withEndpointRoles(store.config, chain);
+    const candidate = repairPolicyTargets({ ...configWithRoles, chains: [...configWithRoles.chains, chain] }, chain.id);
+    const saved = await saveValidatedConfig(store, candidate);
+    return jsonResponse(chainMutationResponseSchema, {
+      chain,
+      model: toPublicPilotModel(saved)
+    });
+  });
+
+  app.patch("/api/pilot/chains/:id", async (context) => {
+    const body = await parseJsonBody(context, updatePilotChainRequestSchema);
+    const store = await requirePilotStore();
+    const chainId = context.req.param("id");
+    const existing = store.config.chains.find((chain) => chain.id === chainId);
+    if (existing === undefined) {
+      throw new HttpInputError("要修改的链路不存在");
+    }
+    const updated: PilotChain = { ...existing };
+    if (body.name !== undefined) {
+      updated.name = body.name;
+    }
+    if (body.relayNodeId !== undefined) {
+      if (body.relayNodeId === null) {
+        delete updated.relayNodeId;
+      } else {
+        updated.relayNodeId = body.relayNodeId;
+      }
+    }
+    if (body.landingNodeId !== undefined) {
+      updated.landingNodeId = body.landingNodeId;
+    }
+    if (body.enabled !== undefined) {
+      updated.enabled = body.enabled;
+    }
+
+    const configWithRoles = withEndpointRoles(store.config, updated);
+    const candidate = repairPolicyTargets({
+      ...configWithRoles,
+      chains: configWithRoles.chains.map((chain) => chain.id === chainId ? updated : chain)
+    }, updated.id);
+    const saved = await saveValidatedConfig(store, candidate);
+    return jsonResponse(chainMutationResponseSchema, {
+      chain: updated,
+      model: toPublicPilotModel(saved)
+    });
+  });
+
+  app.delete("/api/pilot/chains/:id", async (context) => {
+    const store = await requirePilotStore();
+    const chainId = context.req.param("id");
+    if (!store.config.chains.some((chain) => chain.id === chainId)) {
+      throw new HttpInputError("要删除的链路不存在");
+    }
+    const candidate = {
+      ...store.config,
+      chains: store.config.chains.filter((chain) => chain.id !== chainId)
+    };
+    const saved = await saveValidatedConfig(store, candidate);
+    return jsonResponse(pilotModelMutationResponseSchema, { model: toPublicPilotModel(saved) });
+  });
+
+  app.patch("/api/pilot/nodes/:id", async (context) => {
+    const body = await parseJsonBody(context, updatePilotNodeRequestSchema);
+    const store = await requirePilotStore();
+    const nodeId = context.req.param("id");
+    if (!store.config.nodes.some((node) => node.id === nodeId)) {
+      throw new HttpInputError("要修改的机器不存在");
+    }
+    const candidate = {
+      ...store.config,
+      nodes: store.config.nodes.map((node) => {
+        if (node.id !== nodeId) {
+          return node;
+        }
+        return {
+          ...node,
+          role: body.role ?? node.role,
+          enabled: body.enabled ?? node.enabled
+        };
+      })
+    };
+    const saved = await saveValidatedConfig(store, candidate);
+    const model = toPublicPilotModel(saved);
+    const node = model.config.nodes.find((candidateNode) => candidateNode.id === nodeId);
+    if (node === undefined) {
+      throw new Error("internal mutation invariant violated: updated node missing from public model");
+    }
+    return jsonResponse(nodeMutationResponseSchema, { node, model });
+  });
+
+  app.patch("/api/pilot/ai-lock", async (context) => {
+    const body = await parseJsonBody(context, updateAiLockRequestSchema);
+    const store = await requirePilotStore();
+    const saved = await saveValidatedConfig(store, mergeAiLock(store, body));
+    return jsonResponse(pilotModelMutationResponseSchema, { model: toPublicPilotModel(saved) });
+  });
+
+  app.patch("/api/pilot/daily-failover", async (context) => {
+    const body = await parseJsonBody(context, updateDailyFailoverRequestSchema);
+    const store = await requirePilotStore();
+    const saved = await saveValidatedConfig(store, mergeDailyFailover(store, body));
+    return jsonResponse(pilotModelMutationResponseSchema, { model: toPublicPilotModel(saved) });
   });
 
   app.post("/api/pilot/import", async (context) => {
@@ -337,6 +618,85 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     });
   });
 
+  app.post("/api/pilot/preview", async (context) => {
+    const body = await parseJsonBody(context, previewPilotRequestSchema);
+    let config: PilotConfig;
+    if (body.config !== undefined) {
+      config = body.config;
+    } else {
+      const store = await requirePilotStore();
+      config = { ...store.config };
+      if (body.chains !== undefined) {
+        config = { ...config, chains: body.chains };
+      }
+      if (body.aiLock !== undefined) {
+        config = { ...config, aiLock: body.aiLock };
+      }
+      if (body.dailyFailover !== undefined) {
+        config = { ...config, dailyFailover: body.dailyFailover };
+      }
+    }
+
+    const managed = (await runtimeService.managedTarget()) !== null;
+    const unmanagedTargetPath = body.targetPath ?? dependencies.pilotConfigPath ?? defaultPilotConfigPath();
+    const baselinePath = managed
+      ? runtimeService.kernelSupervisor.status().activeConfigPath
+      : unmanagedTargetPath;
+    const baselineYaml = await readConfigIfExists(baselinePath);
+    const preview = await createPilotPreview(config, {
+      ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner }),
+      baselineYaml
+    });
+    return jsonResponse(pilotPreviewResponseSchema, preview);
+  });
+
+  app.get("/api/pilot/rollback/status", async () => {
+    const managed = (await runtimeService.managedTarget()) !== null;
+    if (managed) {
+      const supervisor = runtimeService.kernelSupervisor.status();
+      return jsonResponse(rollbackAvailabilityResponseSchema, {
+        available: supervisor.lastKnownGoodUpdatedAt !== null,
+        managedMode: true,
+        backupPath: supervisor.lastKnownGoodUpdatedAt === null ? null : supervisor.lastKnownGoodPath,
+        updatedAt: supervisor.lastKnownGoodUpdatedAt
+      });
+    }
+
+    const backupPath = `${dependencies.pilotConfigPath ?? defaultPilotConfigPath()}.bak`;
+    try {
+      const backupStat = await stat(backupPath);
+      return jsonResponse(rollbackAvailabilityResponseSchema, {
+        available: backupStat.isFile(),
+        managedMode: false,
+        backupPath: backupStat.isFile() ? backupPath : null,
+        updatedAt: backupStat.isFile() ? backupStat.mtime.toISOString() : null
+      });
+    } catch {
+      return jsonResponse(rollbackAvailabilityResponseSchema, {
+        available: false,
+        managedMode: false,
+        backupPath: null,
+        updatedAt: null
+      });
+    }
+  });
+
+  app.post("/api/pilot/rollback", async (context) => {
+    const body = await parseJsonBody(context, rollbackPilotRequestSchema);
+    const execution = (await runtimeService.managedTarget()) !== null
+      ? await runtimeService.rollbackManagedConfig()
+      : await rollbackConfigFile(body.targetPath ?? dependencies.pilotConfigPath ?? defaultPilotConfigPath(), {
+        ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner }),
+        reloader: dependencies.pilotReloader ?? (async (configPath: string) => {
+          await (await clientFor(context)).reloadConfig(configPath, true);
+        })
+      });
+    return jsonResponse(rollbackPilotResponseSchema, {
+      ...execution,
+      runtime: await runtimeService.runtimeResponse()
+    });
+  });
+
   app.post("/api/pilot/compile", async (context) => {
     const config = await parseJsonBody(context, pilotConfigSchema);
     return jsonResponse(compileResponseSchema, compilePilotConfig(config));
@@ -353,7 +713,8 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
 
   app.post("/api/pilot/apply", async (context) => {
     const body = await parseJsonBody(context, applyPilotRequestSchema);
-    const compiled = compilePilotConfig(body.config);
+    const config = body.config ?? (await requirePilotStore()).config;
+    const compiled = compilePilotConfig(config);
     if ((await runtimeService.managedTarget()) !== null) {
       const applied = await runtimeService.applyManagedConfig(compiled.yaml);
       return jsonResponse(applyResponseSchema, applied);

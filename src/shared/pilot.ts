@@ -37,6 +37,24 @@ export const defaultAiLockDomains = [
   "claude.ai"
 ] as const;
 
+export const aiServicePresets = [
+  {
+    id: "openai",
+    label: "ChatGPT / OpenAI",
+    domains: ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"]
+  },
+  {
+    id: "claude",
+    label: "Claude",
+    domains: ["anthropic.com", "claude.ai"]
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
+    domains: ["gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com"]
+  }
+] as const;
+
 export const aiLockPolicySchema = z.object({
   enabled: z.boolean(),
   targetId: identifierSchema,
@@ -122,13 +140,15 @@ export type ProbeNodesResponse = z.infer<typeof probeNodesResponseSchema>;
 
 export const applyPilotRequestSchema = z.preprocess(
   (value) => {
-    if (typeof value === "object" && value !== null && !Array.isArray(value) && "config" in value) {
-      return value;
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      if ("config" in value || "targetPath" in value || Object.keys(value).length === 0) {
+        return value;
+      }
     }
     return { config: value };
   },
   z.object({
-    config: pilotConfigSchema,
+    config: pilotConfigSchema.optional(),
     targetPath: z.string().trim().min(1).max(4096).optional()
   })
 );
@@ -203,6 +223,150 @@ export const checkPilotNodesResponseSchema = z.object({
 });
 export type CheckPilotNodesResponse = z.infer<typeof checkPilotNodesResponseSchema>;
 
+export const createPilotChainRequestSchema = z.object({
+  name: z.string().trim().min(1).max(256).optional(),
+  relayNodeId: identifierSchema.optional(),
+  landingNodeId: identifierSchema,
+  enabled: z.boolean().default(true)
+});
+export type CreatePilotChainRequest = z.output<typeof createPilotChainRequestSchema>;
+
+export const updatePilotChainRequestSchema = z.object({
+  name: z.string().trim().min(1).max(256).optional(),
+  relayNodeId: z.union([identifierSchema, z.null()]).optional(),
+  landingNodeId: identifierSchema.optional(),
+  enabled: z.boolean().optional()
+}).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
+  message: "at least one chain field must be provided"
+});
+export type UpdatePilotChainRequest = z.output<typeof updatePilotChainRequestSchema>;
+
+export const updatePilotNodeRequestSchema = z.object({
+  role: z.enum(["direct", "relay", "landing"]).optional(),
+  enabled: z.boolean().optional()
+}).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
+  message: "at least one node field must be provided"
+});
+export type UpdatePilotNodeRequest = z.output<typeof updatePilotNodeRequestSchema>;
+
+export const updateAiLockRequestSchema = z.object({
+  enabled: z.boolean().optional(),
+  targetId: identifierSchema.optional(),
+  domains: z.array(z.string().trim().min(1).max(253)).max(100).optional()
+}).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
+  message: "at least one AI lock field must be provided"
+});
+export type UpdateAiLockRequest = z.output<typeof updateAiLockRequestSchema>;
+
+export const updateDailyFailoverRequestSchema = z.object({
+  primaryId: identifierSchema.optional(),
+  backupIds: z.array(identifierSchema).max(32).optional(),
+  healthCheckUrl: httpUrlSchema.optional(),
+  intervalSec: z.number().int().min(5).max(86400).optional(),
+  toleranceMs: z.number().int().min(0).max(10000).optional()
+}).refine((value) => Object.values(value).some((entry) => entry !== undefined), {
+  message: "at least one failover field must be provided"
+});
+export type UpdateDailyFailoverRequest = z.output<typeof updateDailyFailoverRequestSchema>;
+
+export const chainMutationResponseSchema = z.object({
+  chain: pilotChainSchema,
+  model: pilotPublicModelSchema
+});
+export type ChainMutationResponse = z.infer<typeof chainMutationResponseSchema>;
+
+export const nodeMutationResponseSchema = z.object({
+  node: pilotPublicNodeSchema,
+  model: pilotPublicModelSchema
+});
+export type NodeMutationResponse = z.infer<typeof nodeMutationResponseSchema>;
+
+export const pilotModelMutationResponseSchema = z.object({
+  model: pilotPublicModelSchema
+});
+export type PilotModelMutationResponse = z.infer<typeof pilotModelMutationResponseSchema>;
+
+export const previewPilotRequestSchema = z.preprocess(
+  (value) => {
+    if (typeof value === "object" && value !== null && !Array.isArray(value) && !("config" in value)) {
+      if ("nodes" in value && "aiLock" in value && "dailyFailover" in value) {
+        return { config: value };
+      }
+    }
+    return value;
+  },
+  z.object({
+    config: pilotConfigSchema.optional(),
+    chains: z.array(pilotChainSchema).max(200).optional(),
+    aiLock: aiLockPolicySchema.optional(),
+    dailyFailover: dailyFailoverPolicySchema.optional(),
+    targetPath: z.string().trim().min(1).max(4096).optional()
+  })
+);
+export type PreviewPilotRequest = z.output<typeof previewPilotRequestSchema>;
+
+export const previewChainSummarySchema = z.object({
+  id: identifierSchema,
+  name: z.string().min(1),
+  relayNodeId: identifierSchema.nullable(),
+  relayName: z.string().min(1).nullable(),
+  landingNodeId: identifierSchema,
+  landingName: z.string().min(1)
+});
+export type PreviewChainSummary = z.infer<typeof previewChainSummarySchema>;
+
+export const previewFallbackEntrySchema = z.object({
+  targetId: identifierSchema,
+  targetName: z.string().min(1),
+  primary: z.boolean()
+});
+export type PreviewFallbackEntry = z.infer<typeof previewFallbackEntrySchema>;
+
+export const pilotYamlDiffSchema = z.object({
+  changed: z.boolean(),
+  addedLines: z.array(z.string()).max(400),
+  removedLines: z.array(z.string()).max(400),
+  unified: z.string()
+});
+export type PilotYamlDiff = z.infer<typeof pilotYamlDiffSchema>;
+
+export const pilotPreviewResponseSchema = z.object({
+  summary: z.object({
+    activeChains: z.array(previewChainSummarySchema).max(200),
+    pinnedAiDomains: z.array(z.string()).max(100),
+    fallbackOrder: z.array(previewFallbackEntrySchema).max(33),
+    aiLock: z.object({
+      enabled: z.boolean(),
+      targetId: identifierSchema,
+      targetName: z.string().min(1),
+      circuitBreaker: z.literal("REJECT")
+    }),
+    validationOk: z.boolean(),
+    validationErrors: z.array(z.string()).max(20)
+  }),
+  validation: validateResponseSchema,
+  redactedYaml: z.string(),
+  redactedYamlPreview: z.string(),
+  yamlDiff: pilotYamlDiffSchema
+});
+export type PilotPreviewResponse = z.infer<typeof pilotPreviewResponseSchema>;
+
+export const rollbackPilotRequestSchema = z.object({
+  targetPath: z.string().trim().min(1).max(4096).optional()
+}).default({});
+export type RollbackPilotRequest = z.output<typeof rollbackPilotRequestSchema>;
+
+export const rollbackExecutionSchema = z.object({
+  rolledBack: z.boolean(),
+  restored: z.boolean(),
+  reloaded: z.boolean(),
+  targetPath: z.string().min(1),
+  backupPath: z.string().min(1).nullable(),
+  validation: validateResponseSchema.nullable(),
+  diagnostics: z.array(pilotDiagnosticSchema)
+});
+export type RollbackExecution = z.infer<typeof rollbackExecutionSchema>;
+
 export const supervisorHealthSchema = z.enum([
   "disabled",
   "stopped",
@@ -264,12 +428,33 @@ export const updatePilotRuntimeSettingsRequestSchema = z.object({
 });
 export type UpdatePilotRuntimeSettingsRequest = z.output<typeof updatePilotRuntimeSettingsRequestSchema>;
 
+export const runtimeProxyGroupSchema = z.object({
+  name: z.string().min(1),
+  now: z.string().min(1).nullable(),
+  alive: z.boolean().nullable()
+});
+export type RuntimeProxyGroup = z.infer<typeof runtimeProxyGroupSchema>;
+
 export const pilotRuntimeResponseSchema = z.object({
   generatedAt: z.string().min(1),
   settings: pilotRuntimeSettingsSchema,
   clashVerge: clashVergeDetectionSchema,
   supervisor: supervisorStatusSchema,
   systemProxyOwned: z.boolean(),
-  notices: z.array(z.string().min(1)).max(16)
+  notices: z.array(z.string().min(1)).max(16),
+  proxyGroups: z.array(runtimeProxyGroupSchema).max(16).default([])
 });
 export type PilotRuntimeResponse = z.infer<typeof pilotRuntimeResponseSchema>;
+
+export const rollbackPilotResponseSchema = rollbackExecutionSchema.extend({
+  runtime: pilotRuntimeResponseSchema
+});
+export type RollbackPilotResponse = z.infer<typeof rollbackPilotResponseSchema>;
+
+export const rollbackAvailabilityResponseSchema = z.object({
+  available: z.boolean(),
+  managedMode: z.boolean(),
+  backupPath: z.string().min(1).nullable(),
+  updatedAt: z.string().min(1).nullable()
+});
+export type RollbackAvailabilityResponse = z.infer<typeof rollbackAvailabilityResponseSchema>;

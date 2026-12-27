@@ -9,8 +9,14 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error("STORMPETREL_PORT must be an integer from 1 to 65535");
 }
 
-const runtimeService = new PilotRuntimeService({ pilotStorePath: defaultPilotStorePath() });
-const app = createApp({ runtimeService });
+const pilotStorePath = process.env.STORMPETREL_PILOT_STORE ?? defaultPilotStorePath();
+const pilotConfigPath = process.env.STORMPETREL_PILOT_CONFIG;
+const runtimeService = new PilotRuntimeService({ pilotStorePath });
+const app = createApp({
+  runtimeService,
+  pilotStorePath,
+  ...(pilotConfigPath === undefined ? {} : { pilotConfigPath })
+});
 const webRoot = process.env.STORMPETREL_WEB_ROOT ?? "dist/web";
 
 app.use("/assets/*", serveStatic({ root: webRoot }));

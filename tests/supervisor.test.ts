@@ -202,6 +202,31 @@ describe("managed mihomo kernel supervisor", () => {
     expect(status.notice).toContain("意外退出后已自动重启");
   });
 
+  test("explicit rollback restores last-known-good, restarts the kernel, and reports validation details", async () => {
+    const harness = await createHarness();
+    await harness.supervisor.applyConfig(validConfig("manual-good-config"));
+    const goodActive = await readFile(path.join(harness.runtimeDir, "active.yaml"), "utf8");
+    await writeFile(path.join(harness.runtimeDir, "active.yaml"), validConfig("user-candidate-config"), "utf8");
+
+    const result = await harness.supervisor.rollbackToLastKnownGood();
+
+    expect(result).toMatchObject({ rolledBack: true, restored: true, reloaded: true });
+    expect(result.validation?.valid).toBe(true);
+    expect(result.diagnostics.map((entry) => entry.message).join("\n")).toContain("已回退到最近可用配置");
+    expect(await readFile(path.join(harness.runtimeDir, "active.yaml"), "utf8")).toBe(goodActive);
+    expect(harness.supervisor.status()).toMatchObject({ health: "running", running: true, rollbackActive: true });
+    expect(harness.supervisor.status().notice).toContain("已按你的确认回退");
+  });
+
+  test("explicit rollback reports a missing last-known-good without stopping a healthy kernel", async () => {
+    const harness = await createHarness();
+
+    const result = await harness.supervisor.rollbackToLastKnownGood();
+
+    expect(result).toMatchObject({ rolledBack: false, restored: false, reloaded: false, backupPath: null, validation: null });
+    expect(result.diagnostics[0]?.message).toContain("last-known-good.yaml");
+  });
+
   test("start uses the isolated minimal config and shutdown terminates the child without restart", async () => {
     const harness = await createHarness();
 

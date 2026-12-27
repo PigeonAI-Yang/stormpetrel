@@ -20,16 +20,36 @@ import {
   type RulesResponse
 } from "../shared/control-plane";
 import {
+  applyResponseSchema,
+  chainMutationResponseSchema,
   checkPilotNodesResponseSchema,
+  nodeMutationResponseSchema,
+  pilotModelMutationResponseSchema,
+  pilotPreviewResponseSchema,
   pilotRuntimeResponseSchema,
   pilotRuntimeSettingsResponseSchema,
   importClashResponseSchema,
   pilotModelResponseSchema,
+  rollbackAvailabilityResponseSchema,
+  rollbackPilotResponseSchema,
+  type ApplyResponse,
+  type ChainMutationResponse,
   type CheckPilotNodesResponse,
+  type CreatePilotChainRequest,
   type ImportClashResponse,
+  type NodeMutationResponse,
+  type PilotModelMutationResponse,
   type PilotModelResponse,
+  type PilotPreviewResponse,
   type PilotRuntimeResponse,
   type PilotRuntimeSettingsResponse,
+  type PreviewPilotRequest,
+  type RollbackAvailabilityResponse,
+  type RollbackPilotResponse,
+  type UpdateAiLockRequest,
+  type UpdateDailyFailoverRequest,
+  type UpdatePilotChainRequest,
+  type UpdatePilotNodeRequest,
   type UpdatePilotRuntimeSettingsRequest
 } from "../shared/pilot";
 
@@ -91,6 +111,16 @@ export interface PilotClient {
   updatePilotSettings(input: UpdatePilotRuntimeSettingsRequest): Promise<PilotRuntimeSettingsResponse>;
   importClash(path?: string): Promise<ImportClashResponse>;
   checkPilotNodes(nodeIds?: readonly string[]): Promise<CheckPilotNodesResponse>;
+  createChain(input: CreatePilotChainRequest): Promise<ChainMutationResponse>;
+  updateChain(chainId: string, input: UpdatePilotChainRequest): Promise<ChainMutationResponse>;
+  deleteChain(chainId: string): Promise<PilotModelMutationResponse>;
+  updateNode(nodeId: string, input: UpdatePilotNodeRequest): Promise<NodeMutationResponse>;
+  updateAiLock(input: UpdateAiLockRequest): Promise<PilotModelMutationResponse>;
+  updateDailyFailover(input: UpdateDailyFailoverRequest): Promise<PilotModelMutationResponse>;
+  previewPilot(input?: PreviewPilotRequest): Promise<PilotPreviewResponse>;
+  applyPilot(): Promise<ApplyResponse>;
+  rollbackPilot(): Promise<RollbackPilotResponse>;
+  rollbackStatus(): Promise<RollbackAvailabilityResponse>;
   overview(): Promise<OverviewResponse>;
   updateMode(mode: Mode): Promise<void>;
   proxies(): Promise<ProxiesResponse>;
@@ -163,6 +193,42 @@ export function createPilotClient(settings: ControllerSettings): PilotClient {
       method: "POST",
       body: nodeIds === undefined ? {} : { nodeIds: [...nodeIds] }
     }),
+    createChain: (input) => requestJson("/api/pilot/chains", chainMutationResponseSchema, {
+      method: "POST",
+      body: input
+    }),
+    updateChain: (chainId, input) => requestJson(`/api/pilot/chains/${encodeURIComponent(chainId)}`, chainMutationResponseSchema, {
+      method: "PATCH",
+      body: input
+    }),
+    deleteChain: (chainId) => requestJson(`/api/pilot/chains/${encodeURIComponent(chainId)}`, pilotModelMutationResponseSchema, {
+      method: "DELETE"
+    }),
+    updateNode: (nodeId, input) => requestJson(`/api/pilot/nodes/${encodeURIComponent(nodeId)}`, nodeMutationResponseSchema, {
+      method: "PATCH",
+      body: input
+    }),
+    updateAiLock: (input) => requestJson("/api/pilot/ai-lock", pilotModelMutationResponseSchema, {
+      method: "PATCH",
+      body: input
+    }),
+    updateDailyFailover: (input) => requestJson("/api/pilot/daily-failover", pilotModelMutationResponseSchema, {
+      method: "PATCH",
+      body: input
+    }),
+    previewPilot: (input) => requestJson("/api/pilot/preview", pilotPreviewResponseSchema, {
+      method: "POST",
+      body: input ?? {}
+    }),
+    applyPilot: () => requestJson("/api/pilot/apply", applyResponseSchema, {
+      method: "POST",
+      body: {}
+    }),
+    rollbackPilot: () => requestJson("/api/pilot/rollback", rollbackPilotResponseSchema, {
+      method: "POST",
+      body: {}
+    }),
+    rollbackStatus: () => requestJson("/api/pilot/rollback/status", rollbackAvailabilityResponseSchema),
     overview: () => requestJson("/api/overview", overviewResponseSchema),
     updateMode: (mode) => requestVoid("/api/config/mode", { method: "PATCH", body: { mode } }),
     proxies: () => requestJson("/api/proxies", proxiesResponseSchema),

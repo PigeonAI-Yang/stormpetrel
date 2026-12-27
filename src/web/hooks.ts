@@ -18,26 +18,38 @@ export function usePolling<T>(load: () => Promise<T>, intervalMs: number): Polli
   const [state, setState] = useState<QueryResult<T>>({ status: "loading", data: null, error: null });
   const generation = useRef(0);
   const inFlight = useRef(false);
+  const rerunRequested = useRef(false);
+
+  const consumeRerunRequest = useCallback(() => {
+    const rerun = rerunRequested.current;
+    rerunRequested.current = false;
+    return rerun;
+  }, []);
 
   const execute = useCallback(async () => {
     if (inFlight.current) {
+      rerunRequested.current = true;
       return;
     }
     inFlight.current = true;
-    const expectedGeneration = generation.current;
     try {
-      const data = await load();
-      if (generation.current === expectedGeneration) {
-        setState({ status: "success", data, error: null });
-      }
-    } catch (error) {
-      if (generation.current === expectedGeneration) {
-        setState((previous) => ({ status: "error", data: previous.data, error: errorMessage(error) }));
-      }
+      do {
+        const expectedGeneration = generation.current;
+        try {
+          const data = await load();
+          if (generation.current === expectedGeneration) {
+            setState({ status: "success", data, error: null });
+          }
+        } catch (error) {
+          if (generation.current === expectedGeneration) {
+            setState((previous) => ({ status: "error", data: previous.data, error: errorMessage(error) }));
+          }
+        }
+      } while (consumeRerunRequest());
     } finally {
       inFlight.current = false;
     }
-  }, [load]);
+  }, [consumeRerunRequest, load]);
 
   useEffect(() => {
     generation.current += 1;
@@ -48,6 +60,7 @@ export function usePolling<T>(load: () => Promise<T>, intervalMs: number): Polli
     return () => {
       generation.current += 1;
       inFlight.current = false;
+      rerunRequested.current = false;
       window.clearInterval(interval);
     };
   }, [execute, intervalMs]);

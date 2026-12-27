@@ -895,3 +895,489 @@ td {
   min-height: 38px;
   color: var(--ink);
 }
+
+.workflow-center {
+  overflow: visible;
+}
+
+.workflow-heading {
+  align-items: flex-start;
+}
+
+.workflow-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 1.05fr) minmax(360px, 0.95fr);
+  gap: 14px;
+  padding: 16px 18px 18px;
+}
+
+.workflow-side {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+  min-width: 0;
+}
+
+.workflow-card {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-inset);
+  padding: 16px;
+}
+
+.workflow-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.workflow-card-heading h3 {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: -0.01em;
+}
+
+.workflow-card-heading p:not(.section-kicker) {
+  max-width: 68ch;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.chain-form,
+.custom-domain-row,
+.lock-control-row {
+  display: grid;
+  gap: 10px;
+}
+
+.chain-form {
+  grid-template-columns: repeat(3, minmax(150px, 1fr)) auto;
+  align-items: end;
+}
+
+.chain-form label,
+.target-select-label,
+.role-grid label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.chain-form input,
+.chain-form select,
+.custom-domain-row input,
+.target-select-label select,
+.role-grid select {
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 10px;
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+
+.workflow-hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.chain-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.chain-row,
+.backup-order-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+
+.chain-route {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 3px;
+}
+
+.chain-route strong,
+.backup-order-row strong {
+  overflow-wrap: anywhere;
+}
+
+.chain-route span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.switch-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+
+.role-editor {
+  margin-top: 12px;
+  color: var(--muted);
+}
+
+.role-editor summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.role-grid,
+.preset-grid,
+.backup-check-grid,
+.lock-status-grid,
+.preview-summary-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.role-grid {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  margin-top: 10px;
+}
+
+.ai-lock-heading {
+  align-items: flex-start;
+}
+
+.lock-control-row {
+  grid-template-columns: auto minmax(220px, 1fr);
+  align-items: end;
+  margin-bottom: 14px;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.preset-grid,
+.backup-check-grid {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.check-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.check-card input {
+  margin-top: 3px;
+}
+
+.check-card span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.check-card strong {
+  font-size: 0.85rem;
+}
+
+.check-card small {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.check-card.compact {
+  padding: 8px 9px;
+}
+
+.domain-picker {
+  margin-top: 4px;
+}
+
+.custom-domain-row {
+  grid-template-columns: minmax(180px, 1fr) auto;
+  margin-top: 10px;
+}
+
+.domain-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.domain-chip {
+  border: 1px solid var(--border);
+  border-radius: 999em;
+  padding: 4px 9px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 0.78rem;
+}
+
+.lock-status-grid,
+.preview-summary-grid {
+  grid-template-columns: repeat(3, minmax(100px, 1fr));
+  margin-top: 12px;
+}
+
+.lock-status-grid div,
+.preview-summary-grid div {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  background: var(--surface);
+}
+
+.lock-status-grid span,
+.preview-summary-grid span {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.lock-status-grid strong,
+.preview-summary-grid strong {
+  overflow-wrap: anywhere;
+  font-size: 0.88rem;
+}
+
+.failover-layout {
+  display: grid;
+  gap: 12px;
+}
+
+.backup-order {
+  margin-top: 12px;
+}
+
+.backup-order-row + .backup-order-row {
+  margin-top: 7px;
+}
+
+.order-number {
+  display: grid;
+  flex: 0 0 auto;
+  width: 25px;
+  height: 25px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.backup-order-row strong {
+  flex: 1 1 auto;
+}
+
+.order-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.order-actions .button-secondary {
+  min-height: 29px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+}
+
+.workflow-notice {
+  margin: 12px 18px 0;
+  border: 1px solid oklch(0.68 0.12 160 / 0.3);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: oklch(0.68 0.12 160 / 0.1);
+  color: var(--accent);
+  font-size: 0.86rem;
+}
+
+.preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: oklch(0 0 0 / 0.48);
+  cursor: default;
+}
+
+.preview-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 31;
+  width: min(720px, calc(100vw - 24px));
+  overflow-y: auto;
+  border-left: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: 0 18px 55px var(--shadow-color);
+  padding: 20px;
+}
+
+.preview-header,
+.preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.preview-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.validation-banner {
+  display: grid;
+  gap: 4px;
+  margin-top: 14px;
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 0.88rem;
+}
+
+.validation-ok {
+  border: 1px solid oklch(0.68 0.12 160 / 0.32);
+  background: oklch(0.68 0.12 160 / 0.1);
+  color: var(--accent);
+}
+
+.validation-bad {
+  border: 1px solid oklch(0.62 0.17 25 / 0.34);
+  background: oklch(0.62 0.17 25 / 0.1);
+  color: oklch(0.84 0.08 30);
+}
+
+.validation-banner span {
+  color: var(--muted);
+}
+
+.preview-section {
+  margin-top: 18px;
+}
+
+.preview-section h3 {
+  margin: 0 0 9px;
+  font-size: 0.98rem;
+}
+
+.preview-chain-line {
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 0.88rem;
+}
+
+.preview-error-list {
+  margin: 0;
+  padding-left: 19px;
+  color: oklch(0.84 0.08 30);
+}
+
+.yaml-preview {
+  max-height: 300px;
+  overflow: auto;
+  margin: 10px 0 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--surface-inset);
+  color: var(--ink);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-preview {
+  max-height: 250px;
+}
+
+.diff-details {
+  margin-top: 10px;
+  color: var(--muted);
+}
+
+.diff-details summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.preview-actions {
+  position: sticky;
+  bottom: -20px;
+  margin: 18px -20px -20px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+@media (max-width: 1080px) {
+  .workflow-grid,
+  .chain-form,
+  .lock-control-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 680px) {
+  .workflow-card-heading,
+  .preview-header,
+  .preview-actions,
+  .chain-row,
+  .backup-order-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .heading-actions,
+  .order-actions,
+  .preview-actions .button-primary,
+  .preview-actions .button-secondary {
+    width: 100%;
+  }
+
+  .heading-actions .button-primary,
+  .heading-actions .button-danger {
+    width: 100%;
+  }
+
+  .lock-status-grid,
+  .preview-summary-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .preview-drawer {
+    width: 100vw;
+  }
+}

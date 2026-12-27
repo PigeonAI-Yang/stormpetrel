@@ -299,6 +299,17 @@ describe("pure pilot compiler", () => {
     expectPilotError(rawLoop, /must not contain dialer-proxy/);
   });
 
+  test("accepts a landing node as a direct AI pinning or failover egress while still rejecting relays", () => {
+    const config = validConfig();
+    config.aiLock.targetId = "landing-exit";
+    config.dailyFailover.primaryId = "landing-exit";
+    config.dailyFailover.backupIds = ["chain-main"];
+
+    const document = compileDocument(config);
+    expect(first(document["proxy-groups"]).proxies).toEqual(["Landing Exit", "REJECT"]);
+    expect(document["proxy-groups"][1]?.proxies).toEqual(["Landing Exit", "Chain Main"]);
+  });
+
   test("rejects invalid policy targets, duplicate failovers, and disabled targets", () => {
     const relayTarget = validConfig();
     relayTarget.aiLock.targetId = "relay-edge";

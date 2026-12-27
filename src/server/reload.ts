@@ -5,11 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import {
   applyResponseSchema,
+  rollbackExecutionSchema,
   validateResponseSchema,
   type ApplyResponse,
   type PilotDiagnostic,
+  type RollbackExecution,
   type ValidateResponse
 } from "../shared/pilot";
+import { defaultManagedCorePath } from "../mihomo/supervisor";
 import { errorMessage } from "./errors";
 
 export interface CoreTestExecution {
@@ -66,11 +69,24 @@ function validationFailure(message: string): ValidateResponse {
   });
 }
 
+async function defaultTestCorePath(): Promise<string> {
+  const managedCorePath = defaultManagedCorePath();
+  try {
+    await access(managedCorePath);
+    return managedCorePath;
+  } catch {
+    return "mihomo";
+  }
+}
+
 export function createMihomoCoreTestRunner(options: { corePath?: string; timeoutMs?: number } = {}): CoreTestRunner {
-  const corePath = options.corePath ?? process.env.MIHOMO_CORE_PATH ?? "mihomo";
+  const explicitCorePath = options.corePath
+    ?? process.env.STORMPETREL_MIHOMO_CORE_PATH
+    ?? process.env.MIHOMO_CORE_PATH;
   const timeoutMs = options.timeoutMs ?? 10000;
 
   return async (configPath) => new Promise<CoreTestExecution>((resolve) => {
+    void (explicitCorePath === undefined ? defaultTestCorePath() : Promise.resolve(explicitCorePath)).then((corePath) => {
     const child = spawn(corePath, ["-t", "-f", configPath], {
       shell: false,
       stdio: ["ignore", "pipe", "pipe"]
@@ -120,6 +136,14 @@ export function createMihomoCoreTestRunner(options: { corePath?: string; timeout
     });
     child.once("close", (code) => {
       finish(code);
+    });
+    }).catch((error: unknown) => {
+      resolve({
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        error: `unable to resolve mihomo core test executable: ${errorMessage(error)}`
+      });
     });
   });
 }
@@ -303,6 +327,123 @@ export async function applyConfigYaml(
     validation,
     diagnostics
   });
+}
+
+function rollbackResult(input: {
+  readonly rolledBack: boolean;
+  readonly restored: boolean;
+  readonly reloaded: boolean;
+  readonly targetPath: string;
+  readonly backupPath: string | null;
+  readonly validation: ValidateResponse | null;
+  readonly diagnostics: readonly PilotDiagnostic[];
+}): RollbackExecution {
+  return rollbackExecutionSchema.parse({
+    rolledBack: input.rolledBack,
+    restored: input.restored,
+    reloaded: input.reloaded,
+    targetPath: input.targetPath,
+    backupPath: input.backupPath,
+    validation: input.validation,
+    diagnostics: [...input.diagnostics]
+  });
+}
+
+export async function rollbackConfigFile(
+  targetPathInput: string,
+  dependencies: ApplyConfigDependencies
+): Promise<RollbackExecution> {
+  const targetPath = path.resolve(targetPathInput);
+  const targetDirectory = path.dirname(targetPath);
+  const backupPath = `${targetPath}.bak`;
+  const diagnostics: PilotDiagnostic[] = [];
+
+  if (!(await pathExists(backupPath))) {
+    diagnostics.push(diagnostic("rollback", "没有找到可回退的 .bak 安全备份"));
+    return rollbackResult({
+      rolledBack: false,
+      restored: false,
+      reloaded: false,
+      targetPath,
+      backupPath: null,
+      validation: null,
+      diagnostics
+    });
+  }
+
+  let backupYaml: string;
+  try {
+    backupYaml = await readFile(backupPath, "utf8");
+  } catch (error) {
+    diagnostics.push(diagnostic("rollback", `无法读取安全备份：${errorMessage(error)}`));
+    return rollbackResult({
+      rolledBack: false,
+      restored: false,
+      reloaded: false,
+      targetPath,
+      backupPath,
+      validation: null,
+      diagnostics
+    });
+  }
+
+  const validation = await validateConfigYaml(backupYaml, {
+    ...(dependencies.testRunner === undefined ? {} : { testRunner: dependencies.testRunner }),
+    tempDirectory: targetDirectory
+  });
+  if (!validation.valid) {
+    diagnostics.push(diagnostic("rollback", "安全备份本身没有通过 mihomo 预检，已拒绝写入"));
+    return rollbackResult({
+      rolledBack: false,
+      restored: false,
+      reloaded: false,
+      targetPath,
+      backupPath,
+      validation,
+      diagnostics
+    });
+  }
+
+  try {
+    await mkdir(targetDirectory, { recursive: true });
+    await writeFileAtomic(targetPath, backupYaml);
+  } catch (error) {
+    diagnostics.push(diagnostic("rollback", `无法恢复安全备份：${errorMessage(error)}`));
+    return rollbackResult({
+      rolledBack: false,
+      restored: false,
+      reloaded: false,
+      targetPath,
+      backupPath,
+      validation,
+      diagnostics
+    });
+  }
+
+  try {
+    await dependencies.reloader(targetPath);
+    diagnostics.push(diagnostic("rollback", "已恢复 .bak 安全备份并重新加载"));
+    return rollbackResult({
+      rolledBack: true,
+      restored: true,
+      reloaded: true,
+      targetPath,
+      backupPath,
+      validation,
+      diagnostics
+    });
+  } catch (error) {
+    diagnostics.push(diagnostic("rollback", `备份文件已恢复，但热重载失败：${errorMessage(error)}`));
+    return rollbackResult({
+      rolledBack: false,
+      restored: true,
+      reloaded: false,
+      targetPath,
+      backupPath,
+      validation,
+      diagnostics
+    });
+  }
 }
 
 export function defaultPilotConfigPath(): string {
