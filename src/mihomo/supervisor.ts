@@ -5,10 +5,12 @@ import path from "node:path";
 import { parse, stringify } from "yaml";
 import {
   applyResponseSchema,
+  rollbackExecutionSchema,
   supervisorStatusSchema,
   validateResponseSchema,
   type ApplyResponse,
   type PilotDiagnostic,
+  type RollbackExecution,
   type SupervisorStatus,
   type ValidateResponse
 } from "../shared/pilot";
@@ -253,6 +255,10 @@ export class MihomoKernelSupervisor {
 
   public async applyConfig(yaml: string): Promise<ApplyResponse> {
     return this.enqueue(async () => this.applyConfigLocked(yaml));
+  }
+
+  public async rollbackToLastKnownGood(): Promise<RollbackExecution> {
+    return this.enqueue(async () => this.explicitRollbackLocked());
   }
 
   public async stop(): Promise<void> {
@@ -528,6 +534,83 @@ export class MihomoKernelSupervisor {
       return lastKnownGood;
     }
     return minimalManagedConfigYaml(this.controllerHost, this.controllerPort, this.mixedPortValue);
+  }
+
+  private rollbackExecution(input: {
+    readonly rolledBack: boolean;
+    readonly restored: boolean;
+    readonly reloaded: boolean;
+    readonly backupPath: string | null;
+    readonly validation: ValidateResponse | null;
+    readonly diagnostics: readonly PilotDiagnostic[];
+  }): RollbackExecution {
+    return rollbackExecutionSchema.parse({
+      rolledBack: input.rolledBack,
+      restored: input.restored,
+      reloaded: input.reloaded,
+      targetPath: this.activeConfigPathValue,
+      backupPath: input.backupPath,
+      validation: input.validation,
+      diagnostics: [...input.diagnostics]
+    });
+  }
+
+  private async explicitRollbackLocked(): Promise<RollbackExecution> {
+    const lastKnownGood = await this.readIfExists(this.lastKnownGoodPathValue);
+    if (lastKnownGood === null) {
+      return this.rollbackExecution({
+        rolledBack: false,
+        restored: false,
+        reloaded: false,
+        backupPath: null,
+        validation: null,
+        diagnostics: [diagnostic("rollback", "没有找到最近可用配置 last-known-good.yaml")]
+      });
+    }
+
+    this.rollbackActiveValue = true;
+    this.healthValue = "rolling-back";
+    const validation = await this.validateYaml(lastKnownGood);
+    if (!validation.valid) {
+      this.healthValue = "degraded";
+      this.noticeValue = "最近可用配置本身无法通过 mihomo 预检，已拒绝手动回滚。请重新导入或修正节点配置。";
+      this.lastErrorValue = this.noticeValue;
+      return this.rollbackExecution({
+        rolledBack: false,
+        restored: false,
+        reloaded: false,
+        backupPath: this.lastKnownGoodPathValue,
+        validation,
+        diagnostics: [diagnostic("rollback", "最近可用配置未通过 mihomo 预检，已拒绝回滚")]
+      });
+    }
+
+    const booted = await this.bootValidatedYaml(lastKnownGood, true);
+    if (!booted) {
+      this.healthValue = "degraded";
+      this.noticeValue = "手动回滚到最近可用配置时内核仍然崩溃，托管内核已停止。请检查 mihomo 内核和节点配置。";
+      this.lastErrorValue = this.noticeValue;
+      return this.rollbackExecution({
+        rolledBack: false,
+        restored: true,
+        reloaded: false,
+        backupPath: this.lastKnownGoodPathValue,
+        validation,
+        diagnostics: [diagnostic("rollback", "最近可用配置已写回，但托管内核启动失败")]
+      });
+    }
+
+    this.healthValue = "running";
+    this.rollbackActiveValue = true;
+    this.noticeValue = "已按你的确认回退到最近可用配置，并重启托管内核。";
+    return this.rollbackExecution({
+      rolledBack: true,
+      restored: true,
+      reloaded: true,
+      backupPath: this.lastKnownGoodPathValue,
+      validation,
+      diagnostics: [diagnostic("rollback", "已回退到最近可用配置并重启托管内核")]
+    });
   }
 
   private async rollbackLocked(reason: string): Promise<boolean> {

@@ -12,6 +12,7 @@ import {
   type PilotRuntimeResponse,
   type PilotRuntimeSettings,
   type PilotRuntimeSettingsResponse,
+  type RollbackExecution,
   type UpdatePilotRuntimeSettingsRequest
 } from "../shared/pilot";
 import { WindowsAutostartController, type AutostartController } from "./autostart";
@@ -160,6 +161,10 @@ export class PilotRuntimeService {
 
   public async applyManagedConfig(yaml: string) {
     return this.enqueue(async () => this.supervisor.applyConfig(yaml));
+  }
+
+  public async rollbackManagedConfig(): Promise<RollbackExecution> {
+    return this.enqueue(async () => this.supervisor.rollbackToLastKnownGood());
   }
 
   public async runtimeResponse(): Promise<PilotRuntimeResponse> {

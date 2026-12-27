@@ -129,8 +129,8 @@ function targetName(
 ): string | null {
   const node = nodesById.get(targetId);
   if (node !== undefined) {
-    if (node.role !== "direct") {
-      errors.push(`${label} ${JSON.stringify(targetId)} must reference a direct node or enabled chain, not a ${node.role} node`);
+    if (node.role === "relay") {
+      errors.push(`${label} ${JSON.stringify(targetId)} must reference a direct node or enabled chain, not a relay node`);
       return null;
     }
     if (!node.enabled) {
