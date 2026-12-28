@@ -46,6 +46,9 @@ import {
   rollbackAvailabilityResponseSchema,
   rollbackPilotRequestSchema,
   rollbackPilotResponseSchema,
+  simpleConnectionResponseSchema,
+  simpleConnectRequestSchema,
+  simpleSelectNodeRequestSchema,
   startCutoverRequestSchema,
   updateAiLockRequestSchema,
   updateDailyFailoverRequestSchema,
@@ -57,7 +60,8 @@ import {
   pilotRuntimeSettingsResponseSchema,
   type PilotChain,
   type PilotConfig,
-  type PilotStore
+  type PilotStore,
+  type SimpleConnectionResponse
 } from "../shared/pilot";
 import { compilePilotConfig, PilotConfigError } from "../core/compiler";
 import { createPilotPreview } from "./preview";
@@ -80,6 +84,7 @@ import {
 } from "./reload";
 import { targetFromHeaders, type ControllerTarget } from "./target";
 import { PilotRuntimeService } from "./runtime";
+import { SimpleConnectionService, type SimpleConnectionSnapshot } from "./simple-connection";
 import {
   controlTokenFromEnv,
   defaultControlPlaneTokenPath,
@@ -103,6 +108,7 @@ export interface AppDependencies {
   readonly controlToken?: string;
   readonly controlTokenPath?: string;
   readonly cutoverService?: PilotCutoverService;
+  readonly simpleConnectionService?: SimpleConnectionService;
 }
 
 function problemResponse(status: number, title: string, detail: string): Response {
@@ -177,6 +183,11 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     pilotStorePath,
     ...(dependencies.pilotCoreTestRunner === undefined ? {} : { testRunner: dependencies.pilotCoreTestRunner })
   });
+  const simpleConnectionService = dependencies.simpleConnectionService ?? new SimpleConnectionService({
+    runtimeService,
+    cutoverService,
+    pilotStorePath
+  });
   let controlTokenPromise: Promise<string> | undefined;
   function controlPlaneToken(): Promise<string> {
     if (dependencies.controlToken !== undefined) {
@@ -235,6 +246,18 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
   async function saveValidatedConfig(store: PilotStore, config: PilotConfig): Promise<PilotStore> {
     compilePilotConfig(config);
     return savePilotStore(pilotStorePath, { ...store, config });
+  }
+
+  function simpleConnectionPayload(snapshot: SimpleConnectionSnapshot): SimpleConnectionResponse {
+    const selectedNode = snapshot.store.config.nodes.find((node) => node.id === snapshot.store.config.dailyFailover.primaryId) ?? null;
+    return {
+      connected: snapshot.runtime.settings.tun.enabled && snapshot.runtime.supervisor.running,
+      selectedNodeId: selectedNode?.id ?? null,
+      selectedNodeName: selectedNode?.name ?? null,
+      model: toPublicPilotModel(snapshot.store),
+      runtime: snapshot.runtime,
+      cutover: snapshot.cutover
+    };
   }
 
   function automaticChainName(config: PilotConfig, relayName: string | null, landingName: string): string {
@@ -462,6 +485,35 @@ export function createApp(dependencies: AppDependencies = {}): Hono {
     const body = await parseJsonBody(context, updatePilotRuntimeSettingsRequestSchema);
     try {
       return jsonResponse(pilotRuntimeSettingsResponseSchema, await runtimeService.updateSettings(body));
+    } catch (error) {
+      throw new HttpInputError(errorMessage(error));
+    }
+  });
+
+  app.post("/api/pilot/simple/connect", async (context) => {
+    const body = await parseJsonBody(context, simpleConnectRequestSchema);
+    try {
+      const snapshot = await simpleConnectionService.connect(body.nodeId);
+      return jsonResponse(simpleConnectionResponseSchema, simpleConnectionPayload(snapshot));
+    } catch (error) {
+      throw new HttpInputError(errorMessage(error));
+    }
+  });
+
+  app.post("/api/pilot/simple/select", async (context) => {
+    const body = await parseJsonBody(context, simpleSelectNodeRequestSchema);
+    try {
+      const snapshot = await simpleConnectionService.selectNode(body.nodeId);
+      return jsonResponse(simpleConnectionResponseSchema, simpleConnectionPayload(snapshot));
+    } catch (error) {
+      throw new HttpInputError(errorMessage(error));
+    }
+  });
+
+  app.post("/api/pilot/simple/disconnect", async () => {
+    try {
+      const snapshot = await simpleConnectionService.disconnect();
+      return jsonResponse(simpleConnectionResponseSchema, simpleConnectionPayload(snapshot));
     } catch (error) {
       throw new HttpInputError(errorMessage(error));
     }

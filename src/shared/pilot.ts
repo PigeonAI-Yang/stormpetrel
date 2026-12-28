@@ -549,3 +549,24 @@ export const rollbackAvailabilityResponseSchema = z.object({
   updatedAt: z.string().min(1).nullable()
 });
 export type RollbackAvailabilityResponse = z.infer<typeof rollbackAvailabilityResponseSchema>;
+
+export const simpleConnectRequestSchema = z.object({
+  nodeId: identifierSchema.optional()
+});
+export type SimpleConnectRequest = z.output<typeof simpleConnectRequestSchema>;
+export type SimpleConnectRequestInput = z.input<typeof simpleConnectRequestSchema>;
+
+export const simpleSelectNodeRequestSchema = z.object({
+  nodeId: identifierSchema
+});
+export type SimpleSelectNodeRequest = z.output<typeof simpleSelectNodeRequestSchema>;
+
+export const simpleConnectionResponseSchema = z.object({
+  connected: z.boolean(),
+  selectedNodeId: identifierSchema.nullable(),
+  selectedNodeName: z.string().min(1).nullable(),
+  model: pilotPublicModelSchema,
+  runtime: pilotRuntimeResponseSchema,
+  cutover: cutoverStatusSchema
+});
+export type SimpleConnectionResponse = z.infer<typeof simpleConnectionResponseSchema>;

@@ -35,6 +35,7 @@ import {
   pilotModelResponseSchema,
   rollbackAvailabilityResponseSchema,
   rollbackPilotResponseSchema,
+  simpleConnectionResponseSchema,
   type ApplyResponse,
   type ChainMutationResponse,
   type CheckPilotNodesResponse,
@@ -50,6 +51,8 @@ import {
   type PreviewPilotRequest,
   type RollbackAvailabilityResponse,
   type RollbackPilotResponse,
+  type SimpleConnectionResponse,
+  type SimpleConnectRequestInput,
   type StartCutoverRequestInput,
   type UpdateAiLockRequest,
   type UpdateDailyFailoverRequest,
@@ -57,6 +60,7 @@ import {
   type UpdatePilotNodeRequest,
   type UpdatePilotRuntimeSettingsRequest
 } from "../shared/pilot";
+import { isInterfaceMode, type InterfaceMode } from "../shared/simple-mode";
 
 const storageKey = "stormpetrel.controller-settings";
 
@@ -130,6 +134,9 @@ export interface PilotClient {
   startCutover(input?: StartCutoverRequestInput): Promise<CutoverStatus>;
   confirmCutover(): Promise<CutoverStatus>;
   rollbackCutover(): Promise<CutoverStatus>;
+  simpleConnect(input?: SimpleConnectRequestInput): Promise<SimpleConnectionResponse>;
+  simpleSelectNode(nodeId: string): Promise<SimpleConnectionResponse>;
+  simpleDisconnect(): Promise<SimpleConnectionResponse>;
   overview(): Promise<OverviewResponse>;
   updateMode(mode: Mode): Promise<void>;
   proxies(): Promise<ProxiesResponse>;
@@ -245,6 +252,18 @@ export function createPilotClient(settings: ControllerSettings): PilotClient {
     }),
     confirmCutover: () => requestJson("/api/cutover/confirm", cutoverStatusSchema, { method: "POST", body: {} }),
     rollbackCutover: () => requestJson("/api/cutover/rollback", cutoverStatusSchema, { method: "POST", body: {} }),
+    simpleConnect: (input) => requestJson("/api/pilot/simple/connect", simpleConnectionResponseSchema, {
+      method: "POST",
+      body: input ?? {}
+    }),
+    simpleSelectNode: (nodeId) => requestJson("/api/pilot/simple/select", simpleConnectionResponseSchema, {
+      method: "POST",
+      body: { nodeId }
+    }),
+    simpleDisconnect: () => requestJson("/api/pilot/simple/disconnect", simpleConnectionResponseSchema, {
+      method: "POST",
+      body: {}
+    }),
     overview: () => requestJson("/api/overview", overviewResponseSchema),
     updateMode: (mode) => requestVoid("/api/config/mode", { method: "PATCH", body: { mode } }),
     proxies: () => requestJson("/api/proxies", proxiesResponseSchema),
@@ -259,6 +278,22 @@ export function createPilotClient(settings: ControllerSettings): PilotClient {
     closeConnection: (id) => requestVoid(`/api/connections/${encodeURIComponent(id)}`, { method: "DELETE" }),
     closeAllConnections: () => requestVoid("/api/connections", { method: "DELETE" })
   };
+}
+
+const interfaceModeStorageKey = "stormpetrel.interface-mode";
+
+export interface KeyValueStorage {
+  readonly getItem: (key: string) => string | null;
+  readonly setItem: (key: string, value: string) => void;
+}
+
+export function loadInterfaceMode(storage: KeyValueStorage = window.localStorage): InterfaceMode {
+  const stored = storage.getItem(interfaceModeStorageKey);
+  return isInterfaceMode(stored) ? stored : "simple";
+}
+
+export function saveInterfaceMode(mode: InterfaceMode, storage: KeyValueStorage = window.localStorage): void {
+  storage.setItem(interfaceModeStorageKey, mode);
 }
 
 const themeStorageKey = "stormpetrel-theme";
