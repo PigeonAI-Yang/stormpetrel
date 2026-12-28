@@ -3,10 +3,14 @@ use crate::daemon::cutover::{BoxedDaemonFuture, PilotCutoverService};
 use crate::daemon::model::{
     ApplyResponse, CutoverStatus, NodeProbeResult, NodeRole, PilotConfig, PilotNode,
     PilotRuntimeResponse, PilotRuntimeSettings, PilotStore, StartCutoverRequest,
-    UpdatePilotRuntimeSettingsRequest,
+    UpdatePilotRuntimeSettingsRequest, CLASH_VERGE_CONFLICT_MESSAGE,
+    SIMPLE_CONNECTION_STATE_CONNECTED, SIMPLE_CONNECTION_STATE_DISCONNECTED,
 };
 use crate::daemon::runtime::PilotRuntimeService;
-use crate::daemon::store::{load_pilot_store, save_pilot_store};
+use crate::daemon::store::{
+    default_connection_state_path, load_connection_state, load_pilot_store, save_connection_state,
+    save_pilot_store,
+};
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -92,6 +96,7 @@ pub trait SimpleRuntimeAdapter: Send + Sync {
         input: UpdatePilotRuntimeSettingsRequest,
     ) -> BoxedDaemonFuture<'a, Result<(), String>>;
     fn apply_managed_config<'a>(&'a self, yaml: &'a str) -> BoxedDaemonFuture<'a, ApplyResponse>;
+    fn restore_managed_mode<'a>(&'a self) -> BoxedDaemonFuture<'a, Result<(), String>>;
     fn runtime_response<'a>(&'a self)
         -> BoxedDaemonFuture<'a, Result<PilotRuntimeResponse, String>>;
 }
@@ -125,6 +130,10 @@ impl SimpleRuntimeAdapter for ManagedSimpleRuntimeAdapter {
 
     fn apply_managed_config<'a>(&'a self, yaml: &'a str) -> BoxedDaemonFuture<'a, ApplyResponse> {
         Box::pin(async move { self.runtime.apply_managed_config(yaml).await })
+    }
+
+    fn restore_managed_mode<'a>(&'a self) -> BoxedDaemonFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.runtime.restore_managed_mode().await })
     }
 
     fn runtime_response<'a>(
@@ -181,6 +190,7 @@ pub struct SimpleConnectionService {
     runtime: Arc<dyn SimpleRuntimeAdapter>,
     cutover: Arc<dyn SimpleCutoverAdapter>,
     pilot_store_path: PathBuf,
+    connection_state_path: PathBuf,
 }
 
 impl SimpleConnectionService {
@@ -192,6 +202,7 @@ impl SimpleConnectionService {
         Self {
             runtime,
             cutover,
+            connection_state_path: default_connection_state_path(&pilot_store_path),
             pilot_store_path,
         }
     }
@@ -206,6 +217,60 @@ impl SimpleConnectionService {
             Arc::new(ManagedSimpleCutoverAdapter::new(cutover)),
             pilot_store_path,
         )
+    }
+
+
+    async fn ensure_clash_verge_not_running(&self) -> Result<(), String> {
+        let runtime = self.runtime.runtime_response().await?;
+        if runtime.clash_verge.running {
+            return Err(CLASH_VERGE_CONFLICT_MESSAGE.to_string());
+        }
+        Ok(())
+    }
+
+    fn persist_state(&self, state: &str, store: &PilotStore) -> Result<(), String> {
+        save_connection_state(
+            &self.connection_state_path,
+            state,
+            Some(store.config.daily_failover.primary_id.clone()),
+        )
+        .map(|_| ())
+    }
+
+
+    async fn disable_persisted_takeover(&self) -> Result<(), String> {
+        let settings = self.runtime.get_settings().await?;
+        if !settings.tun.enabled && !settings.system_proxy {
+            return Ok(());
+        }
+        let mut tun = settings.tun.clone();
+        tun.enabled = false;
+        self.runtime
+            .update_settings(UpdatePilotRuntimeSettingsRequest {
+                managed_mode: None,
+                windows_autostart: None,
+                system_proxy: Some(false),
+                tun: Some(tun),
+            })
+            .await
+    }
+
+    pub async fn restore_last_connection(&self) -> Result<bool, String> {
+        let Some(state) = load_connection_state(&self.connection_state_path)? else {
+            self.disable_persisted_takeover().await?;
+            return Ok(false);
+        };
+        if state.state != SIMPLE_CONNECTION_STATE_CONNECTED {
+            self.disable_persisted_takeover().await?;
+            return Ok(false);
+        }
+        match self.connect(None).await {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                let _ = self.disable_persisted_takeover().await;
+                Err(error)
+            }
+        }
     }
 
     fn require_store(&self) -> Result<PilotStore, String> {
@@ -262,13 +327,19 @@ impl SimpleConnectionService {
     }
 
     pub async fn select_node(&self, node_id: &str) -> Result<SimpleConnectionSnapshot, String> {
+        self.ensure_clash_verge_not_running().await?;
         let store = self.require_store()?;
         let selected = self.save_selected_node(&store, node_id)?;
         self.apply_if_managed(&selected).await?;
-        self.snapshot(selected).await
+        let snapshot = self.snapshot(selected.clone()).await?;
+        if snapshot.runtime.settings.tun.enabled && snapshot.runtime.supervisor.running {
+            self.persist_state(SIMPLE_CONNECTION_STATE_CONNECTED, &selected)?;
+        }
+        Ok(snapshot)
     }
 
     pub async fn connect(&self, node_id: Option<&str>) -> Result<SimpleConnectionSnapshot, String> {
+        self.ensure_clash_verge_not_running().await?;
         let store = self.require_store()?;
         let target_node_id = match node_id {
             Some(node_id) => node_id.to_string(),
@@ -278,6 +349,7 @@ impl SimpleConnectionService {
         let selected = self.save_selected_node(&store, &target_node_id)?;
 
         let mut settings = self.runtime.get_settings().await?;
+        let mut restored_existing_managed_mode = false;
         if !settings.managed_mode {
             self.runtime
                 .update_settings(UpdatePilotRuntimeSettingsRequest {
@@ -288,11 +360,19 @@ impl SimpleConnectionService {
                 })
                 .await
                 .map_err(|error| format!("连接没有成功：{error}"))?;
+        } else {
+            self.runtime
+                .restore_managed_mode()
+                .await
+                .map_err(|error| format!("连接没有成功：{error}"))?;
+            restored_existing_managed_mode = true;
         }
 
         settings = self.runtime.get_settings().await?;
         if settings.tun.enabled {
-            self.apply_if_managed(&selected).await?;
+            if !restored_existing_managed_mode {
+                self.apply_if_managed(&selected).await?;
+            }
         } else {
             let started = self
                 .cutover
@@ -308,6 +388,7 @@ impl SimpleConnectionService {
                 return Err(connection_failure());
             }
         }
+        self.persist_state(SIMPLE_CONNECTION_STATE_CONNECTED, &selected)?;
         self.snapshot(selected).await
     }
 
@@ -327,6 +408,7 @@ impl SimpleConnectionService {
                 .await
                 .map_err(|_| "断开没有完成，请再试一次".to_string())?;
         }
+        self.persist_state(SIMPLE_CONNECTION_STATE_DISCONNECTED, &store)?;
         self.snapshot(store).await
     }
 }
@@ -348,6 +430,7 @@ pub(crate) mod test_support {
         settings: Mutex<PilotRuntimeSettings>,
         running: Mutex<bool>,
         applied_yamls: Mutex<Vec<String>>,
+        clash_verge_running: Mutex<bool>,
     }
 
     impl MemorySimpleRuntime {
@@ -356,11 +439,17 @@ pub(crate) mod test_support {
                 settings: Mutex::new(settings),
                 running: Mutex::new(false),
                 applied_yamls: Mutex::new(Vec::new()),
+                clash_verge_running: Mutex::new(false),
             }
         }
 
         pub(crate) fn settings(&self) -> PilotRuntimeSettings {
             self.settings.lock().expect("settings lock").clone()
+        }
+
+
+        pub(crate) fn set_clash_verge_running(&self, running: bool) {
+            *self.clash_verge_running.lock().expect("clash verge lock") = running;
         }
 
         pub(crate) fn applied_yamls(&self) -> Vec<String> {
@@ -429,6 +518,15 @@ pub(crate) mod test_support {
             })
         }
 
+        fn restore_managed_mode<'a>(&'a self) -> BoxedDaemonFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                if self.settings().managed_mode {
+                    *self.running.lock().expect("running lock") = true;
+                }
+                Ok(())
+            })
+        }
+
         fn runtime_response<'a>(
             &'a self,
         ) -> BoxedDaemonFuture<'a, Result<PilotRuntimeResponse, String>> {
@@ -439,7 +537,7 @@ pub(crate) mod test_support {
                     service_mode: LayerServiceMode::ManagedSidecar,
                     settings: self.settings(),
                     clash_verge: ClashVergeDetection {
-                        running: false,
+                        running: *self.clash_verge_running.lock().expect("clash verge lock"),
                         processes: Vec::new(),
                         notice: None,
                     },
@@ -686,7 +784,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
-    use crate::daemon::store::load_pilot_store;
+    use crate::daemon::store::{load_connection_state, load_pilot_store, save_connection_state};
 
     #[test]
     fn informational_filter_removes_subscription_noise_and_placeholder_servers() {
@@ -808,5 +906,153 @@ mod tests {
         assert!(error.contains("请先点“刷新”"));
         assert!(!harness.runtime.settings().managed_mode);
         assert!(harness.cutover.start_inputs().is_empty());
+    }
+
+
+    #[tokio::test]
+    async fn connect_and_disconnect_persist_last_connection_state_on_disk() {
+        let harness = simple_harness(PilotRuntimeSettings::default(), true);
+
+        harness
+            .service
+            .connect(None)
+            .await
+            .expect("connect should succeed");
+        let state = load_connection_state(&harness.directory.join("connection-state.json"))
+            .expect("connection state should load")
+            .expect("connection state should exist");
+        assert_eq!(state.state, SIMPLE_CONNECTION_STATE_CONNECTED);
+        assert_eq!(state.selected_node_id.as_deref(), Some("direct-fast"));
+
+        harness
+            .service
+            .disconnect()
+            .await
+            .expect("disconnect should succeed");
+        let state = load_connection_state(&harness.directory.join("connection-state.json"))
+            .expect("connection state should load")
+            .expect("connection state should exist");
+        assert_eq!(state.state, SIMPLE_CONNECTION_STATE_DISCONNECTED);
+        assert_eq!(state.selected_node_id.as_deref(), Some("direct-fast"));
+    }
+
+    #[tokio::test]
+    async fn restore_last_connection_only_reconnects_a_persisted_connected_state() {
+        let harness = simple_harness(PilotRuntimeSettings::default(), true);
+        assert!(!harness
+            .service
+            .restore_last_connection()
+            .await
+            .expect("missing state means no automatic connection"));
+        assert!(!harness.runtime.settings().managed_mode);
+
+        save_connection_state(
+            &harness.directory.join("connection-state.json"),
+            SIMPLE_CONNECTION_STATE_DISCONNECTED,
+            Some("direct-fast".to_string()),
+        )
+        .expect("disconnected state should save");
+        assert!(!harness
+            .service
+            .restore_last_connection()
+            .await
+            .expect("disconnected state means no automatic connection"));
+        assert!(!harness.runtime.settings().managed_mode);
+
+        save_connection_state(
+            &harness.directory.join("connection-state.json"),
+            SIMPLE_CONNECTION_STATE_CONNECTED,
+            Some("direct-fast".to_string()),
+        )
+        .expect("connected state should save");
+        assert!(harness
+            .service
+            .restore_last_connection()
+            .await
+            .expect("connected state should restore"));
+        assert!(harness.runtime.settings().managed_mode);
+        assert!(harness.runtime.settings().tun.enabled);
+    }
+
+
+
+    #[tokio::test]
+    async fn restore_connected_state_restarts_an_already_managed_kernel_before_connecting() {
+        let mut settings = PilotRuntimeSettings::default();
+        settings.managed_mode = true;
+        let harness = simple_harness(settings, true);
+        save_connection_state(
+            &harness.directory.join("connection-state.json"),
+            SIMPLE_CONNECTION_STATE_CONNECTED,
+            Some("direct-fast".to_string()),
+        )
+        .expect("connected state should save");
+
+        assert!(harness
+            .service
+            .restore_last_connection()
+            .await
+            .expect("connected state should restore"));
+        let runtime = harness
+            .runtime
+            .runtime_response()
+            .await
+            .expect("runtime response should be available");
+        assert!(runtime.supervisor.running);
+        assert!(runtime.settings.tun.enabled);
+    }
+
+    #[tokio::test]
+    async fn restore_without_connected_record_disables_legacy_persisted_takeover() {
+        let mut settings = PilotRuntimeSettings::default();
+        settings.managed_mode = true;
+        settings.tun.enabled = true;
+        let harness = simple_harness(settings, true);
+
+        assert!(!harness
+            .service
+            .restore_last_connection()
+            .await
+            .expect("missing state means no automatic connection"));
+        assert!(!harness.runtime.settings().tun.enabled);
+    }
+
+    #[tokio::test]
+    async fn clash_verge_conflict_blocks_connect_select_and_restore_before_any_change() {
+        let harness = simple_harness(PilotRuntimeSettings::default(), true);
+        harness.runtime.set_clash_verge_running(true);
+
+        let error = harness
+            .service
+            .connect(None)
+            .await
+            .expect_err("connect must stop while Clash Verge is running");
+        assert_eq!(error, CLASH_VERGE_CONFLICT_MESSAGE);
+        assert!(!harness.runtime.settings().managed_mode);
+        assert!(harness.cutover.start_inputs().is_empty());
+        assert!(load_connection_state(&harness.directory.join("connection-state.json"))
+            .expect("state load should not fail")
+            .is_none());
+
+        let error = harness
+            .service
+            .select_node("direct-fast")
+            .await
+            .expect_err("select must stop while Clash Verge is running");
+        assert_eq!(error, CLASH_VERGE_CONFLICT_MESSAGE);
+
+        save_connection_state(
+            &harness.directory.join("connection-state.json"),
+            SIMPLE_CONNECTION_STATE_CONNECTED,
+            Some("direct-fast".to_string()),
+        )
+        .expect("connected state should save");
+        let error = harness
+            .service
+            .restore_last_connection()
+            .await
+            .expect_err("automatic restore must stop while Clash Verge is running");
+        assert_eq!(error, CLASH_VERGE_CONFLICT_MESSAGE);
+        assert!(!harness.runtime.settings().managed_mode);
     }
 }

@@ -73,9 +73,16 @@ where
         control_token,
     );
 
-    if let Err(error) = runtime_service.restore_managed_mode().await {
-        eprintln!("managed kernel startup failed: {error}");
-    }
+    let simple_connection = state.simple.clone();
+    let startup_runtime = runtime_service.clone();
+    tokio::spawn(async move {
+        if let Err(error) = simple_connection.restore_last_connection().await {
+            eprintln!("automatic connection restore skipped: {error}");
+        }
+        if let Err(error) = startup_runtime.restore_startup_behavior().await {
+            eprintln!("startup restore failed: {error}");
+        }
+    });
 
     let app = create_router(state);
     let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -304,6 +311,11 @@ fn service_install_command() -> Result<(), String> {
         .ok_or_else(|| {
             "无法定位随应用打包的 web 目录；请从桌面版安装目录运行 service install".to_string()
         })?;
+    if pilot_store_path.is_file() {
+        if let Err(error) = stormpetrel_server::daemon::store::load_pilot_store(&pilot_store_path) {
+            eprintln!("无法把已保存的节点密钥迁移成常驻服务可读格式：{error}");
+        }
+    }
     let launch_arguments = service_install_launch_arguments(
         &pilot_store_path,
         pilot_config_path.as_deref(),
@@ -312,31 +324,50 @@ fn service_install_command() -> Result<(), String> {
     let manager = service_manager(
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
     )?;
-    let service = manager
-        .create_service(
-            &ServiceInfo {
-                name: OsString::from(plan.name),
-                display_name: OsString::from(plan.display_name),
-                service_type: ServiceType::OWN_PROCESS,
-                start_type: if plan.auto_start {
-                    ServiceStartType::AutoStart
-                } else {
-                    ServiceStartType::OnDemand
-                },
-                error_control: ServiceErrorControl::Normal,
-                executable_path: plan.executable_path,
-                launch_arguments,
-                dependencies: vec![],
-                account_name: None,
-                account_password: None,
-            },
-            ServiceAccess::CHANGE_CONFIG,
-        )
-        .map_err(|error| format!("无法安装 Stormpetrel Windows 服务（需要管理员权限）: {error}"))?;
+    let service_info = || ServiceInfo {
+        name: OsString::from(plan.name),
+        display_name: OsString::from(plan.display_name),
+        service_type: ServiceType::OWN_PROCESS,
+        start_type: if plan.auto_start {
+            ServiceStartType::AutoStart
+        } else {
+            ServiceStartType::OnDemand
+        },
+        error_control: ServiceErrorControl::Normal,
+        executable_path: plan.executable_path.clone(),
+        launch_arguments: launch_arguments.clone(),
+        dependencies: vec![],
+        account_name: None,
+        account_password: None,
+    };
+    let service = match manager.open_service(
+        stormpetrel_server::windows_service::SERVICE_NAME,
+        ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+    ) {
+        Ok(existing) => {
+            existing
+                .change_config(&service_info())
+                .map_err(|error| format!("无法更新 Stormpetrel Windows 服务配置（需要管理员权限）: {error}"))?;
+            existing
+        }
+        Err(_) => manager
+            .create_service(
+                &service_info(),
+                ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+            )
+            .map_err(|error| format!("无法安装 Stormpetrel Windows 服务（需要管理员权限）: {error}"))?,
+    };
     service
         .set_description(stormpetrel_server::windows_service::SERVICE_DESCRIPTION)
         .map_err(|error| format!("无法写入 Stormpetrel 服务描述: {error}"))?;
-    println!("Stormpetrel Windows 服务已安装；它将在系统启动时自动运行。");
+    match service.start::<OsString>(&[]) {
+        Ok(()) => {}
+        Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1056) => {}
+        Err(error) => {
+            return Err(format!("Stormpetrel Windows 服务已安装，但启动失败: {error}"));
+        }
+    }
+    println!("Stormpetrel Windows 服务已安装并启动；它将在系统启动时自动运行。");
     Ok(())
 }
 

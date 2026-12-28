@@ -4,11 +4,12 @@ use crate::daemon::model::{
     ApplyResponse, CutoverAuditEntry, CutoverPhase, CutoverSelfCheck, CutoverStatus, PilotRuntimeSettings,
     PilotTunSettings,
     StartCutoverRequest, SupervisorHealth, UpdatePilotRuntimeSettingsRequest,
+    CLASH_VERGE_CONFLICT_MESSAGE,
 };
 use crate::daemon::probe::MixedPortExitIpFetcher;
 use crate::daemon::model::ValidateResponse;
 use crate::daemon::reload::validate_config_yaml;
-use crate::daemon::runtime::{detect_clash_verge, execute_command, PilotRuntimeService};
+use crate::daemon::runtime::{detect_clash_verge, PilotRuntimeService};
 use crate::daemon::store::load_pilot_store;
 use crate::daemon::util::now_iso;
 use serde::{Deserialize, Serialize};
@@ -33,14 +34,6 @@ pub struct ClashVergeCutoverSnapshot {
 
 pub trait ClashVergeCutoverAdapter: Send + Sync {
     fn snapshot<'a>(&'a self) -> BoxedDaemonFuture<'a, Result<ClashVergeCutoverSnapshot, String>>;
-    fn stop<'a>(
-        &'a self,
-        snapshot: &'a ClashVergeCutoverSnapshot,
-    ) -> BoxedDaemonFuture<'a, Result<(), String>>;
-    fn restore<'a>(
-        &'a self,
-        snapshot: &'a ClashVergeCutoverSnapshot,
-    ) -> BoxedDaemonFuture<'a, Result<(), String>>;
 }
 
 pub trait CutoverConfigValidator: Send + Sync {
@@ -104,63 +97,6 @@ impl ClashVergeCutoverAdapter for WindowsClashVergeCutoverAdapter {
                 captured_at: now_iso(),
                 executable_path: clash_verge_executable_path(),
             })
-        })
-    }
-
-    fn stop<'a>(
-        &'a self,
-        snapshot: &'a ClashVergeCutoverSnapshot,
-    ) -> BoxedDaemonFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            if !snapshot.running {
-                return Ok(());
-            }
-            if !cfg!(windows) {
-                return Err("当前平台不能安全停止 Clash Verge，请手动停止后重试".to_string());
-            }
-            let mut unique = snapshot.processes.clone();
-            unique.sort();
-            unique.dedup();
-            for process_name in unique.iter().take(16) {
-                let result = execute_command("taskkill.exe", &["/IM", process_name, "/T"]);
-                if let Some(error) = result.3 {
-                    return Err(format!("停止 {process_name} 失败：{error}"));
-                }
-            }
-            for _ in 0..40 {
-                if !detect_clash_verge().running {
-                    return Ok(());
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            }
-            if detect_clash_verge().running {
-                return Err("Clash Verge 没有在限定时间内退出，已取消切换".to_string());
-            }
-            Ok(())
-        })
-    }
-
-    fn restore<'a>(
-        &'a self,
-        snapshot: &'a ClashVergeCutoverSnapshot,
-    ) -> BoxedDaemonFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            if !snapshot.running {
-                return Ok(());
-            }
-            let Some(executable) = &snapshot.executable_path else {
-                return Err("无法自动恢复 Clash Verge：未找到可执行文件，请手动启动".to_string());
-            };
-            if detect_clash_verge().running {
-                return Ok(());
-            }
-            std::process::Command::new(executable)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| format!("无法自动恢复 Clash Verge：{error}"))
         })
     }
 }
@@ -267,7 +203,6 @@ impl CutoverSelfChecker for ManagedCutoverSelfChecker {
 #[derive(Clone)]
 struct RollbackContext {
     original_yaml: String,
-    snapshot: ClashVergeCutoverSnapshot,
     settings_tun: PilotTunSettings,
 }
 
@@ -395,6 +330,10 @@ impl PilotCutoverService {
     }
 
     pub async fn start(&self, input: StartCutoverRequest) -> Result<CutoverStatus, String> {
+        let clash_verge_snapshot = self.shared.adapter.snapshot().await?;
+        if clash_verge_snapshot.running {
+            return Err(CLASH_VERGE_CONFLICT_MESSAGE.to_string());
+        }
         {
             let current = self.status().await;
             if current.running || current.phase == CutoverPhase::AwaitingConfirmation {
@@ -431,7 +370,7 @@ impl PilotCutoverService {
             };
         }
 
-        let result = self.start_inner(input).await;
+        let result = self.start_inner(input, clash_verge_snapshot).await;
         if let Err(error) = result {
             self.audit("失败", error.clone()).await;
             self.rollback_internal(error).await;
@@ -439,7 +378,11 @@ impl PilotCutoverService {
         Ok(self.status().await)
     }
 
-    async fn start_inner(&self, input: StartCutoverRequest) -> Result<(), String> {
+    async fn start_inner(
+        &self,
+        input: StartCutoverRequest,
+        clash_verge_snapshot: ClashVergeCutoverSnapshot,
+    ) -> Result<(), String> {
         let settings = self.shared.runtime.get_settings().await?;
         if !settings.managed_mode {
             return Err("请先开启托管内核模式，再执行 TUN 接管切换".to_string());
@@ -466,11 +409,11 @@ impl PilotCutoverService {
                 .unwrap_or_else(|| "候选 TUN 配置未通过 mihomo -t 预检".to_string());
             return Err(format!("候选 TUN 配置预检失败：{detail}"));
         }
-        self.audit("预检", "候选 TUN 配置已通过 mihomo -t 预检；尚未停止 Clash Verge")
+        self.audit("预检", "候选配置已通过检查；接下来只改 Stormpetrel，不会改动 Clash Verge")
             .await;
 
         self.set_phase(CutoverPhase::BackingUp).await;
-        let snapshot = self.shared.adapter.snapshot().await?;
+        let snapshot = clash_verge_snapshot;
         let backup_dir = self
             .shared
             .backup_root
@@ -519,7 +462,6 @@ impl PilotCutoverService {
             .rollback_context
             .lock().await = Some(RollbackContext {
             original_yaml,
-            snapshot: snapshot.clone(),
             settings_tun: settings.tun.clone(),
         });
         self.audit(
@@ -528,15 +470,9 @@ impl PilotCutoverService {
         )
         .await;
 
-        self.set_phase(CutoverPhase::StoppingClashVerge).await;
-        self.shared.adapter.stop(&snapshot).await?;
         self.audit(
-            "停止 Clash Verge",
-            if snapshot.running {
-                "Clash Verge 已停止"
-            } else {
-                "未检测到运行中的 Clash Verge，继续切换"
-            },
+            "检查 Clash Verge",
+            "未检测到运行中的 Clash Verge；不会改动它，继续切换",
         )
         .await;
 
@@ -689,20 +625,11 @@ impl PilotCutoverService {
                     );
                 }
             }
-            match self.shared.adapter.restore(&context.snapshot).await {
-                Ok(()) => {
-                    self.audit(
-                        "恢复 Clash Verge",
-                        if context.snapshot.running {
-                            "Clash Verge 已恢复"
-                        } else {
-                            "切换前 Clash Verge 未运行，无需恢复"
-                        },
-                    )
-                    .await;
-                }
-                Err(error) => errors.push(error),
-            }
+            self.audit(
+                "检查 Clash Verge",
+                "回滚只恢复 Stormpetrel；不会改动 Clash Verge",
+            )
+            .await;
         }
         let failure = [reason]
             .into_iter()
@@ -829,8 +756,6 @@ mod tests {
     struct MockClashVergeAdapter {
         running: bool,
         snapshots: std::sync::Mutex<u32>,
-        stops: std::sync::Mutex<u32>,
-        restores: std::sync::Mutex<u32>,
     }
 
     impl MockClashVergeAdapter {
@@ -838,17 +763,11 @@ mod tests {
             Self {
                 running,
                 snapshots: std::sync::Mutex::new(0),
-                stops: std::sync::Mutex::new(0),
-                restores: std::sync::Mutex::new(0),
             }
         }
 
-        fn counts(&self) -> (u32, u32, u32) {
-            (
-                *self.snapshots.lock().expect("snapshots lock"),
-                *self.stops.lock().expect("stops lock"),
-                *self.restores.lock().expect("restores lock"),
-            )
+        fn counts(&self) -> u32 {
+            *self.snapshots.lock().expect("snapshots lock")
         }
     }
 
@@ -866,26 +785,6 @@ mod tests {
                     captured_at: now_iso(),
                     executable_path: Some("C:\\Test\\Clash Verge.exe".to_string()),
                 })
-            })
-        }
-
-        fn stop<'a>(
-            &'a self,
-            _snapshot: &'a ClashVergeCutoverSnapshot,
-        ) -> BoxedDaemonFuture<'a, Result<(), String>> {
-            Box::pin(async move {
-                *self.stops.lock().expect("stops lock") += 1;
-                Ok(())
-            })
-        }
-
-        fn restore<'a>(
-            &'a self,
-            _snapshot: &'a ClashVergeCutoverSnapshot,
-        ) -> BoxedDaemonFuture<'a, Result<(), String>> {
-            Box::pin(async move {
-                *self.restores.lock().expect("restores lock") += 1;
-                Ok(())
             })
         }
     }
@@ -965,7 +864,11 @@ mod tests {
         store_path
     }
 
-    fn harness(valid_config: bool, self_check: CutoverSelfCheck) -> CutoverHarness {
+    fn harness_with_clash_verge(
+        valid_config: bool,
+        self_check: CutoverSelfCheck,
+        clash_verge_running: bool,
+    ) -> CutoverHarness {
         let directory = std::env::temp_dir().join(format!(
             "stormpetrel-cutover-rust-test-{}-{}",
             std::process::id(),
@@ -974,7 +877,7 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("test directory should be created");
         let store_path = seed_store(&directory);
         let runtime = Arc::new(MemoryCutoverRuntime::new());
-        let adapter = Arc::new(MockClashVergeAdapter::new(true));
+        let adapter = Arc::new(MockClashVergeAdapter::new(clash_verge_running));
         let validator = Arc::new(MockValidator {
             valid: valid_config,
             yamls: std::sync::Mutex::new(Vec::new()),
@@ -997,6 +900,11 @@ mod tests {
         }
     }
 
+
+    fn harness(valid_config: bool, self_check: CutoverSelfCheck) -> CutoverHarness {
+        harness_with_clash_verge(valid_config, self_check, false)
+    }
+
     fn input(timeout_sec: u64, auto_confirm: bool) -> StartCutoverRequest {
         StartCutoverRequest {
             timeout_sec,
@@ -1005,7 +913,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn happy_path_commits_after_confirmation_without_restoring_clash_verge() {
+    async fn happy_path_commits_after_confirmation_without_touching_clash_verge() {
         let harness = harness(true, passing_self_check());
         let started = harness
             .service
@@ -1014,7 +922,7 @@ mod tests {
             .expect("cutover start should complete");
         assert_eq!(started.phase, CutoverPhase::AwaitingConfirmation);
         assert!(started.backup_dir.is_some());
-        assert_eq!(harness.adapter.counts(), (1, 1, 0));
+        assert_eq!(harness.adapter.counts(), 1);
         assert!(harness.validator.yamls.lock().expect("validator lock")[0].contains("tun:"));
         assert!(PathBuf::from(started.backup_dir.clone().expect("backup dir"))
             .join("candidate-tun.yaml")
@@ -1023,7 +931,7 @@ mod tests {
         let committed = harness.service.confirm().await.expect("confirm should commit");
         assert_eq!(committed.phase, CutoverPhase::Committed);
         assert!(harness.runtime.settings().tun.enabled);
-        assert_eq!(harness.adapter.counts(), (1, 1, 0));
+        assert_eq!(harness.adapter.counts(), 1);
         assert!(harness
             .runtime
             .applied_yamls()
@@ -1033,7 +941,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn self_check_failure_rolls_back_and_restores_clash_verge() {
+    async fn self_check_failure_rolls_back_without_touching_clash_verge() {
         let harness = harness(
             true,
             CutoverSelfCheck {
@@ -1055,7 +963,7 @@ mod tests {
             .failure_reason
             .unwrap_or_default()
             .contains("出口探测没有返回结果"));
-        assert_eq!(harness.adapter.counts(), (1, 1, 1));
+        assert_eq!(harness.adapter.counts(), 1);
         assert!(!harness.runtime.settings().tun.enabled);
         assert!(!harness
             .runtime
@@ -1091,11 +999,11 @@ mod tests {
             .failure_reason
             .unwrap_or_default()
             .contains("确认时限已到"));
-        assert_eq!(harness.adapter.counts(), (1, 1, 1));
+        assert_eq!(harness.adapter.counts(), 1);
     }
 
     #[tokio::test]
-    async fn invalid_candidate_fails_preflight_before_stopping_clash_verge() {
+    async fn invalid_candidate_fails_preflight_before_any_system_change() {
         let harness = harness(false, passing_self_check());
 
         let status = harness
@@ -1108,7 +1016,25 @@ mod tests {
             .failure_reason
             .unwrap_or_default()
             .contains("候选 TUN 配置预检失败"));
-        assert_eq!(harness.adapter.counts(), (0, 0, 0));
+        assert_eq!(harness.adapter.counts(), 1);
         assert!(!harness.runtime.settings().tun.enabled);
+    }
+
+
+    #[tokio::test]
+    async fn running_clash_verge_stops_cutover_before_validation_or_any_system_change() {
+        let harness = harness_with_clash_verge(true, passing_self_check(), true);
+
+        let error = harness
+            .service
+            .start(input(30, false))
+            .await
+            .expect_err("cutover must stop while Clash Verge is running");
+
+        assert_eq!(error, CLASH_VERGE_CONFLICT_MESSAGE);
+        assert_eq!(harness.adapter.counts(), 1);
+        assert!(harness.validator.yamls.lock().expect("validator lock").is_empty());
+        assert!(!harness.runtime.settings().tun.enabled);
+        assert_eq!(harness.service.status().await.phase, CutoverPhase::Idle);
     }
 }

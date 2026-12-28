@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { PilotModelResponse, PilotRuntimeResponse } from "../../shared/pilot";
+import { clashVergeConflictMessage, type PilotModelResponse, type PilotRuntimeResponse } from "../../shared/pilot";
 import { isSimpleConnectableNode } from "../../shared/simple-mode";
 import type { PilotClient } from "../api";
 import type { QueryResult } from "../hooks";
@@ -131,6 +131,7 @@ export function SimpleModePage({
       </header>
 
       <main className="simple-main">
+        {runtime?.clashVerge.running !== true ? null : <div className="action-error" role="alert">{clashVergeConflictMessage}</div>}
         {actionError === null ? null : <div className="action-error" role="alert">{actionError}</div>}
         {refreshError === null ? null : <div className="action-error" role="alert">{friendlyError(refreshError)}</div>}
         {notice === null ? null : <div className="workflow-notice" role="status">{notice}</div>}

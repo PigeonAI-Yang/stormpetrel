@@ -3,12 +3,14 @@ import {
   fastestSimpleNodeId,
   isSimpleConnectableNode
 } from "../shared/simple-mode";
+import { clashVergeConflictMessage } from "../shared/pilot";
 import type {
   CutoverStatus,
   PilotRuntimeResponse,
   PilotStore
 } from "../shared/pilot";
 import { errorMessage } from "./errors";
+import { defaultConnectionStatePath, loadConnectionState, saveConnectionState } from "./connection-state";
 import { loadPilotStore, savePilotStore } from "./pilot-store";
 import type { PilotRuntimeService } from "./runtime";
 import type { PilotCutoverService } from "./cutover";
@@ -17,6 +19,7 @@ export interface SimpleConnectionServiceDependencies {
   readonly runtimeService: PilotRuntimeService;
   readonly cutoverService: PilotCutoverService;
   readonly pilotStorePath: string;
+  readonly connectionStatePath?: string;
 }
 
 export interface SimpleConnectionSnapshot {
@@ -33,11 +36,55 @@ export class SimpleConnectionService {
   private readonly runtimeService: PilotRuntimeService;
   private readonly cutoverService: PilotCutoverService;
   private readonly pilotStorePath: string;
+  private readonly connectionStatePath: string;
 
   public constructor(dependencies: SimpleConnectionServiceDependencies) {
     this.runtimeService = dependencies.runtimeService;
     this.cutoverService = dependencies.cutoverService;
     this.pilotStorePath = dependencies.pilotStorePath;
+    this.connectionStatePath = dependencies.connectionStatePath ?? defaultConnectionStatePath(dependencies.pilotStorePath);
+  }
+
+
+  private async ensureClashVergeNotRunning(): Promise<void> {
+    const runtime = await this.runtimeService.runtimeResponse();
+    if (runtime.clashVerge.running) {
+      throw new Error(clashVergeConflictMessage);
+    }
+  }
+
+  private async persistState(state: "connected" | "disconnected", store: PilotStore): Promise<void> {
+    await saveConnectionState(this.connectionStatePath, {
+      state,
+      selectedNodeId: store.config.dailyFailover.primaryId
+    });
+  }
+
+
+  private async disablePersistedTakeover(): Promise<void> {
+    const settings = await this.runtimeService.getSettings();
+    if (!settings.tun.enabled && !settings.systemProxy) {
+      return;
+    }
+    await this.runtimeService.updateSettings({
+      systemProxy: false,
+      tun: { ...settings.tun, enabled: false }
+    });
+  }
+
+  public async restoreLastConnection(): Promise<boolean> {
+    const state = await loadConnectionState(this.connectionStatePath);
+    if (state?.state !== "connected") {
+      await this.disablePersistedTakeover();
+      return false;
+    }
+    try {
+      await this.connect();
+      return true;
+    } catch (error) {
+      await this.disablePersistedTakeover().catch(() => undefined);
+      throw error;
+    }
   }
 
   private async requireStore(): Promise<PilotStore> {
@@ -89,13 +136,19 @@ export class SimpleConnectionService {
   }
 
   public async selectNode(nodeId: string): Promise<SimpleConnectionSnapshot> {
+    await this.ensureClashVergeNotRunning();
     const store = await this.requireStore();
     const selected = await this.saveSelectedNode(store, nodeId);
     await this.applyIfManaged(selected);
-    return this.snapshot(selected);
+    const snapshot = await this.snapshot(selected);
+    if (snapshot.runtime.settings.tun.enabled && snapshot.runtime.supervisor.running) {
+      await this.persistState("connected", selected);
+    }
+    return snapshot;
   }
 
   public async connect(nodeId?: string): Promise<SimpleConnectionSnapshot> {
+    await this.ensureClashVergeNotRunning();
     const store = await this.requireStore();
     const targetNodeId = nodeId ?? fastestSimpleNodeId(store.config.nodes, store.statuses);
     if (targetNodeId === null) {
@@ -104,17 +157,27 @@ export class SimpleConnectionService {
     const selected = await this.saveSelectedNode(store, targetNodeId);
 
     let settings = await this.runtimeService.getSettings();
+    let restoredExistingManagedMode = false;
     if (!settings.managedMode) {
       try {
         await this.runtimeService.updateSettings({ managedMode: true });
       } catch (error) {
         throw new Error(`连接没有成功：${errorMessage(error)}`);
       }
+    } else {
+      try {
+        await this.runtimeService.restoreManagedMode();
+      } catch (error) {
+        throw new Error(`连接没有成功：${errorMessage(error)}`);
+      }
+      restoredExistingManagedMode = true;
     }
 
     settings = await this.runtimeService.getSettings();
     if (settings.tun.enabled) {
-      await this.applyIfManaged(selected);
+      if (!restoredExistingManagedMode) {
+        await this.applyIfManaged(selected);
+      }
     } else {
       try {
         await this.cutoverService.start({ timeoutSec: 30, autoConfirm: true });
@@ -125,6 +188,7 @@ export class SimpleConnectionService {
         throw connectionFailure();
       }
     }
+    await this.persistState("connected", selected);
     return this.snapshot(selected);
   }
 
@@ -141,6 +205,7 @@ export class SimpleConnectionService {
         throw new Error("断开没有完成，请再试一次");
       }
     }
+    await this.persistState("disconnected", store);
     return this.snapshot(store);
   }
 }

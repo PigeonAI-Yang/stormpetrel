@@ -476,12 +476,16 @@ impl Default for PilotTunSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_windows_autostart() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PilotRuntimeSettings {
     #[serde(default)]
     #[serde(rename = "managedMode")]
     pub managed_mode: bool,
-    #[serde(default)]
+    #[serde(default = "default_windows_autostart")]
     #[serde(rename = "windowsAutostart")]
     pub windows_autostart: bool,
     #[serde(default)]
@@ -490,6 +494,32 @@ pub struct PilotRuntimeSettings {
     #[serde(default)]
     pub tun: PilotTunSettings,
 }
+
+impl Default for PilotRuntimeSettings {
+    fn default() -> Self {
+        Self {
+            managed_mode: false,
+            windows_autostart: true,
+            system_proxy: false,
+            tun: PilotTunSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimpleConnectionState {
+    pub version: u32,
+    pub state: String,
+    #[serde(rename = "selectedNodeId")]
+    pub selected_node_id: Option<String>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+pub const SIMPLE_CONNECTION_STATE_CONNECTED: &str = "connected";
+pub const SIMPLE_CONNECTION_STATE_DISCONNECTED: &str = "disconnected";
+pub const CLASH_VERGE_CONFLICT_MESSAGE: &str =
+    "检测到 Clash Verge 正在运行，请先退出它的代理后再连接";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PilotRuntimeSettingsResponse {

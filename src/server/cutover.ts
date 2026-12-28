@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { compilePilotConfig } from "../core/compiler";
 import {
+  clashVergeConflictMessage,
   cutoverStatusSchema,
   pilotTunSettingsSchema,
   type CutoverSelfCheck,
@@ -11,7 +11,6 @@ import {
   type PilotTunSettings,
   type StartCutoverRequest
 } from "../shared/pilot";
-import { createCommandExecutor, type CommandExecutor } from "./command";
 import { createProcessLister, detectClashVerge, type ProcessLister } from "./clash-verge";
 import { errorMessage } from "./errors";
 import { MihomoClient } from "./mihomo";
@@ -29,8 +28,6 @@ export interface ClashVergeCutoverSnapshot {
 
 export interface ClashVergeCutoverAdapter {
   snapshot(): Promise<ClashVergeCutoverSnapshot>;
-  stop(snapshot: ClashVergeCutoverSnapshot): Promise<void>;
-  restore(snapshot: ClashVergeCutoverSnapshot): Promise<void>;
 }
 
 export interface CutoverSelfChecker {
@@ -92,12 +89,10 @@ async function firstExistingPath(paths: string[]): Promise<string | null> {
 
 export function createClashVergeCutoverAdapter(options: {
   readonly lister?: ProcessLister;
-  readonly executor?: CommandExecutor;
   readonly platform?: NodeJS.Platform;
   readonly now?: () => Date;
 } = {}): ClashVergeCutoverAdapter {
   const lister = options.lister ?? createProcessLister();
-  const executor = options.executor ?? createCommandExecutor();
   const platform = options.platform ?? process.platform;
   const now = options.now ?? (() => new Date());
 
@@ -113,10 +108,6 @@ export function createClashVergeCutoverAdapter(options: {
     return firstExistingPath(roots);
   }
 
-  async function stillRunning(): Promise<boolean> {
-    return (await detectClashVerge(lister)).running;
-  }
-
   return {
     async snapshot() {
       const detection = await detectClashVerge(lister);
@@ -126,51 +117,6 @@ export function createClashVergeCutoverAdapter(options: {
         capturedAt: now().toISOString(),
         executablePath: await executablePath()
       };
-    },
-    async stop(snapshot) {
-      if (!snapshot.running) {
-        return;
-      }
-      if (platform !== "win32") {
-        throw new Error("当前平台不能安全停止 Clash Verge，请手动停止后重试");
-      }
-      for (const processName of [...new Set(snapshot.processes)].slice(0, 16)) {
-        const result = await executor("taskkill.exe", ["/IM", processName, "/T"]);
-        if (result.error !== null) {
-          throw new Error(`停止 ${processName} 失败：${result.error}`);
-        }
-      }
-      const deadline = now().getTime() + 8000;
-      while (now().getTime() < deadline) {
-        if (!(await stillRunning())) {
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
-      if (await stillRunning()) {
-        throw new Error("Clash Verge 没有在限定时间内退出，已取消切换");
-      }
-    },
-    async restore(snapshot) {
-      if (!snapshot.running) {
-        return;
-      }
-      if (platform !== "win32" || snapshot.executablePath === null) {
-        throw new Error("无法自动恢复 Clash Verge：未找到可执行文件，请手动启动");
-      }
-      if (await stillRunning()) {
-        return;
-      }
-      const child = spawn(snapshot.executablePath, [], {
-        detached: true,
-        shell: false,
-        stdio: "ignore"
-      });
-      await new Promise<void>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("spawn", () => resolve());
-      });
-      child.unref();
     }
   };
 }
@@ -228,7 +174,6 @@ export class PilotCutoverService {
   private timer: CutoverTimer | null = null;
   private rollbackContext: {
     readonly originalYaml: string;
-    readonly snapshot: ClashVergeCutoverSnapshot;
     readonly settingsTun: PilotTunSettings;
   } | null = null;
   private rollbackRunning: Promise<void> | null = null;
@@ -270,6 +215,10 @@ export class PilotCutoverService {
   }
 
   public async start(input: StartCutoverRequest): Promise<CutoverStatus> {
+    const clashVergeSnapshot = await this.adapter.snapshot();
+    if (clashVergeSnapshot.running) {
+      throw new Error(clashVergeConflictMessage);
+    }
     if (this.status.running || this.status.phase === "awaiting-confirmation") {
       throw new Error("已有 TUN 接管切换正在进行，请先确认、回滚或等待超时");
     }
@@ -309,10 +258,10 @@ export class PilotCutoverService {
         const detail = validation.diagnostics[0]?.message ?? "候选 TUN 配置未通过 mihomo -t 预检";
         throw new Error(`候选 TUN 配置预检失败：${detail}`);
       }
-      this.audit("预检", "候选 TUN 配置已通过 mihomo -t 预检；尚未停止 Clash Verge");
+      this.audit("预检", "候选配置已通过检查；接下来只改 Stormpetrel，不会改动 Clash Verge");
 
       this.setPhase("backing-up");
-      const snapshot = await this.adapter.snapshot();
+      const snapshot = clashVergeSnapshot;
       const backupDir = path.join(this.backupRoot, `cutover-${startedAt.replaceAll(/[:.]/g, "-")}-${randomUUID()}`);
       await mkdir(backupDir, { recursive: true });
       await Promise.all([
@@ -323,12 +272,10 @@ export class PilotCutoverService {
         writeFile(path.join(backupDir, "clash-verge.json"), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8")
       ]);
       this.status = { ...this.status, backupDir };
-      this.rollbackContext = { originalYaml, snapshot, settingsTun: settings.tun };
+      this.rollbackContext = { originalYaml, settingsTun: settings.tun };
       this.audit("备份", `已备份 Stormpetrel 配置和 Clash Verge 状态到 ${backupDir}`);
 
-      this.setPhase("stopping-clash-verge");
-      await this.adapter.stop(snapshot);
-      this.audit("停止 Clash Verge", snapshot.running ? "Clash Verge 已停止" : "未检测到运行中的 Clash Verge，继续切换");
+      this.audit("检查 Clash Verge", "未检测到运行中的 Clash Verge；不会改动它，继续切换");
 
       this.setPhase("applying-tun");
       const applied = await this.runtimeService.applyManagedConfig(candidateYaml);
@@ -429,12 +376,7 @@ export class PilotCutoverService {
         } catch (error) {
           errors.push(`还原 Stormpetrel 配置失败：${errorMessage(error)}`);
         }
-        try {
-          await this.adapter.restore(context.snapshot);
-          this.audit("恢复 Clash Verge", context.snapshot.running ? "Clash Verge 已恢复" : "切换前 Clash Verge 未运行，无需恢复");
-        } catch (error) {
-          errors.push(errorMessage(error));
-        }
+        this.audit("检查 Clash Verge", "回滚只恢复 Stormpetrel；不会改动 Clash Verge");
       }
       const failure = [reason, ...errors].filter((entry) => entry !== "").join("；");
       this.status = {

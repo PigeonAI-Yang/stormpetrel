@@ -1,4 +1,4 @@
-use crate::daemon::model::{PilotRuntimeSettings, PilotStore};
+use crate::daemon::model::{PilotRuntimeSettings, PilotStore, SimpleConnectionState};
 use crate::daemon::secrets::{
     decrypt_pilot_config_secrets, encrypt_pilot_config_secrets, AesGcmSecretCipher,
 };
@@ -50,4 +50,47 @@ pub fn save_runtime_settings(
     write_text_file_atomic(file_path, &format!("{serialized}\n"))
         .map_err(|error| error.to_string())?;
     Ok(settings)
+}
+
+pub fn default_connection_state_path(pilot_store_path: &Path) -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("STORMPETREL_CONNECTION_STATE_PATH") {
+        if !path.is_empty() {
+            return std::path::PathBuf::from(path);
+        }
+    }
+    pilot_store_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("connection-state.json")
+}
+
+pub fn load_connection_state(file_path: &Path) -> Result<Option<SimpleConnectionState>, String> {
+    let source = match fs::read_to_string(file_path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("connection state is unreadable".to_string()),
+    };
+    let state = serde_json::from_str::<SimpleConnectionState>(&source)
+        .map_err(|_| "connection state does not match the connection schema".to_string())?;
+    if state.version != 1 || !matches!(state.state.as_str(), "connected" | "disconnected") {
+        return Err("connection state does not match the connection schema".to_string());
+    }
+    Ok(Some(state))
+}
+
+pub fn save_connection_state(
+    file_path: &Path,
+    state: &str,
+    selected_node_id: Option<String>,
+) -> Result<SimpleConnectionState, String> {
+    let persisted = SimpleConnectionState {
+        version: 1,
+        state: state.to_string(),
+        selected_node_id,
+        updated_at: crate::daemon::util::now_iso(),
+    };
+    let serialized = serde_json::to_string_pretty(&persisted).map_err(|error| error.to_string())?;
+    write_text_file_atomic(file_path, &format!("{serialized}\n"))
+        .map_err(|error| error.to_string())?;
+    Ok(persisted)
 }

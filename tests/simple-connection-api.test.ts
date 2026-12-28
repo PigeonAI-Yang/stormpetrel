@@ -9,6 +9,8 @@ import { createApp } from "../src/server/app";
 import { PilotCutoverService, type ClashVergeCutoverSnapshot } from "../src/server/cutover";
 import { loadPilotStore, savePilotStore } from "../src/server/pilot-store";
 import { PilotRuntimeService } from "../src/server/runtime";
+import { SimpleConnectionService } from "../src/server/simple-connection";
+import { saveConnectionState } from "../src/server/connection-state";
 import {
   apiProblemSchema,
   pilotClientHeaderName,
@@ -113,7 +115,7 @@ function dailyPrimaryName(yaml: string): string | undefined {
   return (daily?.proxies as string[] | undefined)?.[0];
 }
 
-async function createHarness(options: { readonly seedStatuses?: boolean } = {}) {
+async function createHarness(options: { readonly seedStatuses?: boolean; readonly clashVergeRunning?: boolean } = {}) {
   const directory = await createTempDirectory();
   const fakeDaemonPath = path.join(directory, "fake-daemon.js");
   await writeFile(fakeDaemonPath, "setInterval(() => {}, 1000);\n", "utf8");
@@ -150,6 +152,7 @@ async function createHarness(options: { readonly seedStatuses?: boolean } = {}) 
     }
   });
 
+  let clashVergeRunning = options.clashVergeRunning === true;
   const runtimeService = new PilotRuntimeService({
     settingsPath: path.join(directory, "runtime-settings.json"),
     pilotStorePath,
@@ -162,7 +165,11 @@ async function createHarness(options: { readonly seedStatuses?: boolean } = {}) 
       disableIfOwned: async () => await Promise.resolve(false)
     },
     coreInstaller: async () => await Promise.resolve(),
-    clashVergeDetector: async () => await Promise.resolve({ running: false, processes: [], notice: null }),
+    clashVergeDetector: async () => await Promise.resolve({
+      running: clashVergeRunning,
+      processes: clashVergeRunning ? ["verge-mihomo.exe"] : [],
+      notice: clashVergeRunning ? "检测到 Clash Verge 正在运行，请先退出它的代理后再连接" : null
+    }),
     now: () => new Date("2026-12-28T10:00:00.000Z")
   });
 
@@ -181,9 +188,7 @@ async function createHarness(options: { readonly seedStatuses?: boolean } = {}) 
       return { exitCode: 0, stdout: "ok", stderr: "", error: null };
     },
     clashVergeAdapter: {
-      snapshot: async () => await Promise.resolve(snapshot),
-      stop: async () => await Promise.resolve(),
-      restore: async () => await Promise.resolve()
+      snapshot: async () => await Promise.resolve(snapshot)
     },
     selfChecker: {
       check: async () => await Promise.resolve({
@@ -195,9 +200,15 @@ async function createHarness(options: { readonly seedStatuses?: boolean } = {}) 
     },
     now: () => new Date("2026-12-28T10:00:00.000Z")
   });
+  const simpleConnectionService = new SimpleConnectionService({
+    runtimeService,
+    cutoverService,
+    pilotStorePath
+  });
   const app = createApp({
     runtimeService,
     cutoverService,
+    simpleConnectionService,
     pilotStorePath,
     controlToken: "0123456789abcdef0123456789abcdef"
   });
@@ -213,7 +224,17 @@ async function createHarness(options: { readonly seedStatuses?: boolean } = {}) 
     return app.fetch(new Request(`http://127.0.0.1:8787${pathname}`, init));
   }
 
-  return { api, pilotStorePath, runtimeDir: path.join(directory, "runtime"), runtimeService };
+  return {
+    api,
+    pilotStorePath,
+    connectionStatePath: path.join(directory, "connection-state.json"),
+    runtimeDir: path.join(directory, "runtime"),
+    runtimeService,
+    simpleConnectionService,
+    setClashVergeRunning(running: boolean) {
+      clashVergeRunning = running;
+    }
+  };
 }
 
 describe("simple connection API", () => {
@@ -277,4 +298,103 @@ describe("simple connection API", () => {
     expect(apiProblemSchema.parse(await response.json()).detail).toContain("请先点“刷新”");
     expect((await harness.runtimeService.getSettings()).managedMode).toBe(false);
   });
+
+
+  test("connect and disconnect persist the last connection state outside memory", async () => {
+    const harness = await createHarness();
+
+    await harness.api("/api/pilot/simple/connect", { method: "POST", body: {} });
+    const connected = JSON.parse(await readFile(harness.connectionStatePath, "utf8")) as {
+      state: string;
+      selectedNodeId: string;
+    };
+    expect(connected).toMatchObject({ state: "connected", selectedNodeId: "direct-fast" });
+
+    await harness.api("/api/pilot/simple/disconnect", { method: "POST", body: {} });
+    const disconnected = JSON.parse(await readFile(harness.connectionStatePath, "utf8")) as {
+      state: string;
+      selectedNodeId: string;
+    };
+    expect(disconnected).toMatchObject({ state: "disconnected", selectedNodeId: "direct-fast" });
+  });
+
+  test("restoreLastConnection connects only when the persisted state was connected", async () => {
+    const disconnectedHarness = await createHarness();
+    expect(await disconnectedHarness.simpleConnectionService.restoreLastConnection()).toBe(false);
+    expect((await disconnectedHarness.runtimeService.getSettings()).managedMode).toBe(false);
+
+    await saveConnectionState(disconnectedHarness.connectionStatePath, {
+      state: "disconnected",
+      selectedNodeId: "direct-fast"
+    });
+    expect(await disconnectedHarness.simpleConnectionService.restoreLastConnection()).toBe(false);
+    expect((await disconnectedHarness.runtimeService.getSettings()).managedMode).toBe(false);
+
+    const connectedHarness = await createHarness();
+    await saveConnectionState(connectedHarness.connectionStatePath, {
+      state: "connected",
+      selectedNodeId: "direct-fast"
+    });
+    expect(await connectedHarness.simpleConnectionService.restoreLastConnection()).toBe(true);
+    const settings = await connectedHarness.runtimeService.getSettings();
+    expect(settings.managedMode).toBe(true);
+    expect(settings.tun.enabled).toBe(true);
+    const store = await loadPilotStore(connectedHarness.pilotStorePath);
+    expect(store?.config.dailyFailover.primaryId).toBe("direct-fast");
+  });
+
+
+
+  test("startup restore clears a legacy persisted takeover when there is no connected-state record", async () => {
+    const harness = await createHarness();
+    await harness.runtimeService.updateSettings({ managedMode: true });
+    const settings = await harness.runtimeService.getSettings();
+    await harness.runtimeService.updateSettings({ tun: { ...settings.tun, enabled: true } });
+    expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(true);
+
+    expect(await harness.simpleConnectionService.restoreLastConnection()).toBe(false);
+    expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(false);
+  });
+
+  test("Clash Verge conflict blocks connect, select, and automatic restore without touching it", async () => {
+    const harness = await createHarness({ clashVergeRunning: true });
+
+    const connectResponse = await harness.api("/api/pilot/simple/connect", { method: "POST", body: {} });
+    expect(connectResponse.status).toBe(400);
+    expect(apiProblemSchema.parse(await connectResponse.json()).detail).toBe(
+      "检测到 Clash Verge 正在运行，请先退出它的代理后再连接"
+    );
+    expect((await harness.runtimeService.getSettings()).managedMode).toBe(false);
+
+    const selectResponse = await harness.api("/api/pilot/simple/select", {
+      method: "POST",
+      body: { nodeId: "direct-fast" }
+    });
+    expect(selectResponse.status).toBe(400);
+    expect(apiProblemSchema.parse(await selectResponse.json()).detail).toBe(
+      "检测到 Clash Verge 正在运行，请先退出它的代理后再连接"
+    );
+
+    harness.setClashVergeRunning(false);
+    await harness.runtimeService.updateSettings({ managedMode: true });
+    const settings = await harness.runtimeService.getSettings();
+    await harness.runtimeService.updateSettings({ tun: { ...settings.tun, enabled: true } });
+    harness.setClashVergeRunning(true);
+    await saveConnectionState(harness.connectionStatePath, {
+      state: "connected",
+      selectedNodeId: "direct-fast"
+    });
+    let restoreError: unknown = null;
+    try {
+      await harness.simpleConnectionService.restoreLastConnection();
+    } catch (error) {
+      restoreError = error;
+    }
+    expect(restoreError).toBeInstanceOf(Error);
+    expect((restoreError as Error).message).toBe(
+      "检测到 Clash Verge 正在运行，请先退出它的代理后再连接"
+    );
+    expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(false);
+  });
+
 });

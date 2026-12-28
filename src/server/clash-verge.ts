@@ -1,4 +1,4 @@
-import { clashVergeDetectionSchema, type ClashVergeDetection } from "../shared/pilot";
+import { clashVergeConflictMessage, clashVergeDetectionSchema, type ClashVergeDetection } from "../shared/pilot";
 import { createCommandExecutor, type CommandExecutor } from "./command";
 
 export interface ProcessEntry {
@@ -14,7 +14,9 @@ const clashVergeProcessNames = new Set([
   "clash-verge.exe",
   "clash-verge",
   "clash verge.exe",
-  "clash verge"
+  "clash verge",
+  "clash-verge-service.exe",
+  "clash-verge-service"
 ]);
 
 function baseName(value: string): string {
@@ -46,6 +48,10 @@ function parseTasklistCsv(output: string): ProcessEntry[] {
   });
 }
 
+function windowsServiceOutputIsRunning(output: string): boolean {
+  return output.split(/\r?\n/).some((line) => /STATE\s*:\s*4\b/i.test(line));
+}
+
 function parsePsOutput(output: string): ProcessEntry[] {
   return output.split(/\r?\n/).flatMap((line) => {
     const trimmed = line.trim();
@@ -61,7 +67,12 @@ export function createProcessLister(executor: CommandExecutor = createCommandExe
   return async () => {
     if (platform === "win32") {
       const result = await executor("tasklist.exe", ["/FO", "CSV", "/NH"]);
-      return result.error === null && result.exitCode === 0 ? parseTasklistCsv(result.stdout) : [];
+      const entries = result.error === null && result.exitCode === 0 ? parseTasklistCsv(result.stdout) : [];
+      const service = await executor("sc.exe", ["query", "clash_verge_service"]);
+      if (service.error === null && service.exitCode === 0 && windowsServiceOutputIsRunning(service.stdout)) {
+        entries.push({ name: "clash-verge-service.exe", commandLine: "service:clash_verge_service" });
+      }
+      return entries;
     }
     const result = await executor("ps", ["-eo", "comm=,args="]);
     return result.error === null && result.exitCode === 0 ? parsePsOutput(result.stdout) : [];
@@ -84,7 +95,7 @@ export async function detectClashVerge(lister: ProcessLister = createProcessList
     running,
     processes,
     notice: running
-      ? "检测到 Clash Verge 正在运行。Stormpetrel 使用独立内核、独立控制器和独立混合端口，但请不要同时开启两套系统代理，以免互相干扰。"
+      ? clashVergeConflictMessage
       : null
   });
 }

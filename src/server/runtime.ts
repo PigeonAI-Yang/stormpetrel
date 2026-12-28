@@ -7,6 +7,7 @@ import {
   MihomoKernelSupervisor
 } from "../mihomo/supervisor";
 import {
+  clashVergeConflictMessage,
   pilotRuntimeResponseSchema,
   pilotRuntimeSettingsResponseSchema,
   type PilotRuntimeResponse,
@@ -131,6 +132,9 @@ export class PilotRuntimeService {
       if (next.tun.enabled && !next.managedMode) {
         throw new Error("请先开启托管内核模式，再启用 TUN 接管");
       }
+      if ((input.systemProxy === true || input.tun?.enabled === true) && (await this.detector()).running) {
+        throw new Error(clashVergeConflictMessage);
+      }
 
       if (next.managedMode !== current.managedMode) {
         if (next.managedMode) {
@@ -152,7 +156,7 @@ export class PilotRuntimeService {
         }
       }
 
-      if (next.windowsAutostart !== current.windowsAutostart) {
+      if (next.windowsAutostart !== current.windowsAutostart && this.autostart.supported) {
         await this.autostart.setEnabled(next.windowsAutostart);
       }
 
@@ -208,6 +212,15 @@ export class PilotRuntimeService {
       systemProxyOwned,
       notices
     });
+  }
+
+
+  public async restoreStartupBehavior(): Promise<void> {
+    const settings = await this.getSettings();
+    if (settings.windowsAutostart && this.autostart.supported) {
+      await this.autostart.setEnabled(true);
+    }
+    await this.restoreManagedMode();
   }
 
   public async restoreManagedMode(): Promise<void> {

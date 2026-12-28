@@ -271,6 +271,79 @@ fn stop_managed_server(app: &AppHandle) {
     }
 }
 
+fn runtime_settings_path() -> PathBuf {
+    default_data_root().join("runtime-settings.json")
+}
+
+fn json_boolean_field(source: &str, key: &str) -> Option<bool> {
+    let quoted_key = format!("\"{key}\"");
+    let key_start = source.find(&quoted_key)? + quoted_key.len();
+    let rest = source[key_start..].trim_start();
+    let value = rest.strip_prefix(':')?.trim_start();
+    if value.starts_with("true") {
+        return Some(true);
+    }
+    if value.starts_with("false") {
+        return Some(false);
+    }
+    None
+}
+
+fn configured_windows_autostart_enabled() -> bool {
+    fs::read_to_string(runtime_settings_path())
+        .ok()
+        .and_then(|source| json_boolean_field(&source, "windowsAutostart"))
+        .unwrap_or(true)
+}
+
+fn reconcile_windows_autostart() {
+    if !cfg!(windows) {
+        return;
+    }
+    let enabled = configured_windows_autostart_enabled();
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    let Some(executable) = executable.to_str() else {
+        return;
+    };
+    let command = if enabled {
+        format!("\"{executable}\"")
+    } else {
+        String::new()
+    };
+    let result = if enabled {
+        std::process::Command::new("reg.exe")
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "Stormpetrel",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &command,
+                "/f",
+            ])
+            .status()
+    } else {
+        std::process::Command::new("reg.exe")
+            .args([
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "Stormpetrel",
+                "/f",
+            ])
+            .status()
+    };
+    if let Err(error) = result {
+        eprintln!(
+            "stormpetrel desktop warning: unable to reconcile Windows startup entry: {error}"
+        );
+    }
+}
+
 fn configured_main_window(
     windows: &[tauri::utils::config::WindowConfig],
 ) -> Option<tauri::utils::config::WindowConfig> {
@@ -396,6 +469,7 @@ fn main() {
         .manage(ServerSupervisor::default())
         .manage(MainWindowState::default())
         .setup(|app| {
+            reconcile_windows_autostart();
             match ensure_control_plane(app.handle()) {
                 Ok(Some(child)) => {
                     if let Some(supervisor) = app.try_state::<ServerSupervisor>() {
@@ -438,6 +512,7 @@ fn main() {
             }
         }
         RunEvent::Exit => {
+            reconcile_windows_autostart();
             stop_managed_server(app);
         }
         _ => {}
@@ -490,6 +565,19 @@ mod tests {
         assert_eq!(config.label, MAIN_WINDOW_LABEL);
         assert_eq!(config.title, "Stormpetrel 暴风海燕");
         assert!(config.visible);
+    }
+
+    #[test]
+    fn startup_setting_defaults_on_and_honors_an_explicit_disabled_value() {
+        assert_eq!(
+            json_boolean_field(r#"{"windowsAutostart":true}"#, "windowsAutostart"),
+            Some(true)
+        );
+        assert_eq!(
+            json_boolean_field("{\n  \"windowsAutostart\": false\n}", "windowsAutostart"),
+            Some(false)
+        );
+        assert_eq!(json_boolean_field("{}", "windowsAutostart"), None);
     }
 
     #[test]

@@ -134,7 +134,7 @@ export function SettingsPanel({ initialSettings, runtimeSettings, onSave, onSave
           />
           <SettingsToggle
             label="Windows 开机自启"
-            description="默认关闭；开启后才写入 Windows 自启动项。"
+            description="默认开启；关闭后下次开机不会自动打开。"
             checked={windowsAutostart}
             onChange={(value) => {
               setWindowsAutostart(value);
