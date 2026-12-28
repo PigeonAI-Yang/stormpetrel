@@ -3,6 +3,7 @@ use crate::daemon::core_installer::ensure_mihomo_core_executable;
 use crate::daemon::model::{
     ClashVergeDetection, LayerServiceMode, PilotRuntimeResponse, PilotRuntimeSettings,
     PilotRuntimeSettingsResponse, RollbackExecution, UpdatePilotRuntimeSettingsRequest,
+    CLASH_VERGE_CONFLICT_MESSAGE,
 };
 use crate::daemon::store::{load_pilot_store, load_runtime_settings, save_runtime_settings};
 use crate::daemon::supervisor::MihomoKernelSupervisor;
@@ -316,6 +317,8 @@ fn is_clash_verge_process(name: &str, command_line: &str) -> bool {
         "clash-verge",
         "clash verge.exe",
         "clash verge",
+        "clash-verge-service.exe",
+        "clash-verge-service",
     ]);
     let process_name = base_name(name);
     if names.contains(process_name.as_str()) {
@@ -323,6 +326,13 @@ fn is_clash_verge_process(name: &str, command_line: &str) -> bool {
     }
     let executable = base_name(command_line.split_whitespace().next().unwrap_or_default());
     names.contains(executable.as_str())
+}
+
+fn windows_service_output_is_running(output: &str) -> bool {
+    output.lines().any(|line| {
+        let upper = line.trim().to_ascii_uppercase();
+        upper.starts_with("STATE") && upper.contains(": 4")
+    })
 }
 
 pub fn detect_clash_verge() -> ClashVergeDetection {
@@ -347,6 +357,14 @@ pub fn detect_clash_verge() -> ClashVergeDetection {
                 }
             }
         }
+        let service = execute_command("sc.exe", &["query", "clash_verge_service"]);
+        if service.3.is_none()
+            && service.0 == Some(0)
+            && windows_service_output_is_running(&service.1)
+            && !processes.contains(&"clash-verge-service.exe".to_string())
+        {
+            processes.push("clash-verge-service.exe".to_string());
+        }
     } else {
         let result = execute_command("ps", &["-eo", "comm=,args="]);
         if result.3.is_none() && result.0 == Some(0) {
@@ -367,9 +385,7 @@ pub fn detect_clash_verge() -> ClashVergeDetection {
     ClashVergeDetection {
         running,
         processes,
-        notice: running.then(|| {
-            "检测到 Clash Verge 正在运行。Stormpetrel 使用独立内核、独立控制器和独立混合端口，但请不要同时开启两套系统代理，以免互相干扰。".to_string()
-        }),
+        notice: running.then(|| CLASH_VERGE_CONFLICT_MESSAGE.to_string()),
     }
 }
 
@@ -490,6 +506,11 @@ impl PilotRuntimeService {
         if next.tun.enabled && !next.managed_mode {
             return Err("请先开启托管内核模式，再启用 TUN 接管".to_string());
         }
+        let enables_connection = input.system_proxy == Some(true)
+            || input.tun.as_ref().is_some_and(|tun| tun.enabled);
+        if enables_connection && detect_clash_verge().running {
+            return Err(CLASH_VERGE_CONFLICT_MESSAGE.to_string());
+        }
         let tun_errors = validate_pilot_tun_settings(&next.tun);
         if !tun_errors.is_empty() {
             return Err(format!("TUN 设置不符合受支持的范围：{}", tun_errors.join("；")));
@@ -514,7 +535,7 @@ impl PilotRuntimeService {
                 self.system_proxy.disable_if_owned()?;
             }
         }
-        if next.windows_autostart != current.windows_autostart {
+        if next.windows_autostart != current.windows_autostart && self.autostart.supported {
             self.autostart.set_enabled(next.windows_autostart)?;
         }
         let tun_changed = next.tun != current.tun;
@@ -594,6 +615,15 @@ impl PilotRuntimeService {
         })
     }
 
+
+    pub async fn restore_startup_behavior(&self) -> Result<(), String> {
+        let settings = self.get_settings()?;
+        if settings.windows_autostart && self.autostart.supported {
+            self.autostart.set_enabled(true)?;
+        }
+        self.restore_managed_mode().await
+    }
+
     pub async fn restore_managed_mode(&self) -> Result<(), String> {
         let settings = self.get_settings()?;
         if !settings.managed_mode {
@@ -618,5 +648,36 @@ impl PilotRuntimeService {
         } else {
             Err(errors.join("; "))
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clash_verge_detection_includes_ui_core_and_service_process_names() {
+        assert!(is_clash_verge_process("verge-mihomo.exe", "verge-mihomo.exe -d cfg"));
+        assert!(is_clash_verge_process("clash-verge.exe", "clash-verge.exe"));
+        assert!(is_clash_verge_process(
+            "clash-verge-service.exe",
+            r"C:\Program Files\Clash Verge\clash-verge-service.exe"
+        ));
+        assert!(!is_clash_verge_process("mihomo.exe", "mihomo.exe -d stormpetrel"));
+    }
+
+    #[test]
+    fn clash_verge_service_query_parser_only_treats_state_four_as_running() {
+        assert!(windows_service_output_is_running(
+            "SERVICE_NAME: clash_verge_service
+        STATE              : 4  RUNNING
+"
+        ));
+        assert!(!windows_service_output_is_running(
+            "SERVICE_NAME: clash_verge_service
+        STATE              : 1  STOPPED
+"
+        ));
     }
 }

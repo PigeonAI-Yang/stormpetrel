@@ -9,7 +9,7 @@ import { createApp } from "../src/server/app";
 import type { FetchLike } from "../src/server/mihomo";
 import { savePilotStore } from "../src/server/pilot-store";
 import { layerServiceModeFromEnv, PilotRuntimeService } from "../src/server/runtime";
-import { pilotClientHeaderName, pilotClientHeaderValue } from "../src/shared/control-plane";
+import { apiProblemSchema, pilotClientHeaderName, pilotClientHeaderValue } from "../src/shared/control-plane";
 import {
   pilotRuntimeResponseSchema,
   pilotRuntimeSettingsResponseSchema,
@@ -39,7 +39,7 @@ function json(payload: unknown, status = 200): Response {
   });
 }
 
-async function createHarness(options: { readonly seedStore?: PilotStoreInput } = {}) {
+async function createHarness(options: { readonly seedStore?: PilotStoreInput; readonly clashVergeRunning?: boolean; readonly autostartSupported?: boolean } = {}) {
   const directory = await createTempDirectory();
   const fakeDaemonPath = path.join(directory, "fake-daemon.js");
   await writeFile(fakeDaemonPath, "setInterval(() => {}, 1000);\n", "utf8");
@@ -65,7 +65,7 @@ async function createHarness(options: { readonly seedStore?: PilotStoreInput } =
   let coreInstallCount = 0;
   let proxyOwned = false;
   const autostart = {
-    supported: true,
+    supported: options.autostartSupported !== false,
     setEnabled: async (enabled: boolean) => {
       autostartValues.push(enabled);
       await Promise.resolve();
@@ -106,9 +106,9 @@ async function createHarness(options: { readonly seedStore?: PilotStoreInput } =
     clashVergeDetector: async () => {
       await Promise.resolve();
       return {
-        running: true,
-        processes: ["verge-mihomo.exe"],
-        notice: "检测到 Clash Verge 正在运行。Stormpetrel 使用独立内核、独立控制器和独立混合端口，但请不要同时开启两套系统代理，以免互相干扰。"
+        running: options.clashVergeRunning === true,
+        processes: options.clashVergeRunning === true ? ["verge-mihomo.exe"] : [],
+        notice: options.clashVergeRunning === true ? "检测到 Clash Verge 正在运行，请先退出它的代理后再连接" : null
       };
     },
     now: () => new Date("2026-12-27T09:00:00.000Z")
@@ -154,15 +154,15 @@ describe("layer service mode", () => {
 });
 
 describe("managed runtime API", () => {
-  test("exposes default-off settings and mocked Clash Verge conflict notice in Chinese", async () => {
-    const harness = await createHarness();
+  test("exposes startup defaults and the mocked Clash Verge conflict notice in plain Chinese", async () => {
+    const harness = await createHarness({ clashVergeRunning: true });
 
     const settingsResponse = await harness.api("/api/pilot/settings");
     expect(settingsResponse.status).toBe(200);
     expect(pilotRuntimeSettingsResponseSchema.parse(await settingsResponse.json())).toEqual({
       settings: {
         managedMode: false,
-        windowsAutostart: false,
+        windowsAutostart: true,
         systemProxy: false,
         tun: {
           enabled: false,
@@ -185,7 +185,7 @@ describe("managed runtime API", () => {
       serviceMode: "attached-service",
       settings: {
         managedMode: false,
-        windowsAutostart: false,
+        windowsAutostart: true,
         systemProxy: false,
         tun: {
           enabled: false,
@@ -201,7 +201,7 @@ describe("managed runtime API", () => {
     expect(runtime.clashVerge.running).toBe(true);
     expect(runtime.clashVerge.processes).toEqual(["verge-mihomo.exe"]);
     expect(runtime.clashVerge.notice).toContain("检测到 Clash Verge 正在运行");
-    expect(runtime.notices.join("\n")).toContain("请不要同时开启两套系统代理");
+    expect(runtime.notices.join("\n")).toContain("请先退出它的代理后再连接");
     expect(runtime.supervisor.running).toBe(false);
   });
 
@@ -226,18 +226,27 @@ describe("managed runtime API", () => {
     expect(harness.upstreamUrls.join(" ")).not.toContain("127.0.0.1:9090");
   });
 
-  test("Windows autostart and system proxy are explicit opt-in settings and never enabled by the first read", async () => {
+  test("Windows autostart defaults on, is restored at startup, and can still be turned off and on explicitly", async () => {
     const harness = await createHarness();
-    await harness.api("/api/pilot/settings");
+    const settingsResponse = await harness.api("/api/pilot/settings");
+    expect(pilotRuntimeSettingsResponseSchema.parse(await settingsResponse.json()).settings.windowsAutostart).toBe(true);
     expect(harness.autostartValues).toEqual([]);
     expect(harness.proxyPorts).toEqual([]);
 
-    const autostartResponse = await harness.api("/api/pilot/settings", {
+    await harness.runtimeService.restoreStartupBehavior();
+    expect(harness.autostartValues).toEqual([true]);
+
+    const disableResponse = await harness.api("/api/pilot/settings", {
+      method: "PATCH",
+      body: { windowsAutostart: false }
+    });
+    expect(disableResponse.status).toBe(200);
+    const enableResponse = await harness.api("/api/pilot/settings", {
       method: "PATCH",
       body: { windowsAutostart: true }
     });
-    expect(autostartResponse.status).toBe(200);
-    expect(harness.autostartValues).toEqual([true]);
+    expect(enableResponse.status).toBe(200);
+    expect(harness.autostartValues).toEqual([true, false, true]);
 
     const proxyWithoutKernel = await harness.api("/api/pilot/settings", {
       method: "PATCH",
@@ -253,6 +262,54 @@ describe("managed runtime API", () => {
     });
     expect(proxyResponse.status).toBe(200);
     expect(harness.proxyPorts).toEqual([17897]);
+  });
+
+  test("Windows autostart preference is stored when the service cannot write the user startup key directly", async () => {
+    const harness = await createHarness({ autostartSupported: false });
+
+    const response = await harness.api("/api/pilot/settings", {
+      method: "PATCH",
+      body: { windowsAutostart: false }
+    });
+
+    expect(response.status).toBe(200);
+    expect(pilotRuntimeSettingsResponseSchema.parse(await response.json()).settings.windowsAutostart).toBe(false);
+    expect((await harness.runtimeService.getSettings()).windowsAutostart).toBe(false);
+    expect(harness.autostartValues).toEqual([]);
+  });
+
+  test("Clash Verge conflict blocks direct system-proxy and network takeover settings", async () => {
+    const harness = await createHarness({ clashVergeRunning: true });
+    await harness.api("/api/pilot/settings", { method: "PATCH", body: { managedMode: true } });
+
+    const proxyResponse = await harness.api("/api/pilot/settings", {
+      method: "PATCH",
+      body: { systemProxy: true }
+    });
+    expect(proxyResponse.status).toBe(400);
+    expect(apiProblemSchema.parse(await proxyResponse.json()).detail).toBe(
+      "检测到 Clash Verge 正在运行，请先退出它的代理后再连接"
+    );
+
+    const tunResponse = await harness.api("/api/pilot/settings", {
+      method: "PATCH",
+      body: {
+        tun: {
+          enabled: true,
+          stack: "system",
+          autoRoute: true,
+          autoDetectInterface: true,
+          strictRoute: false,
+          dnsHijack: ["any:53"]
+        }
+      }
+    });
+    expect(tunResponse.status).toBe(400);
+    expect(apiProblemSchema.parse(await tunResponse.json()).detail).toBe(
+      "检测到 Clash Verge 正在运行，请先退出它的代理后再连接"
+    );
+    expect(harness.proxyPorts).toEqual([]);
+    expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(false);
   });
 
   test("managed startup compiles the persisted pilot model instead of booting an empty fallback config", async () => {

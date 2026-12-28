@@ -1,0 +1,22 @@
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <CustomAction
+      Id="InstallStormpetrelService"
+      FileKey="Bin_stormpetrel_server.exe"
+      ExeCommand="service install"
+      Execute="deferred"
+      Impersonate="no"
+      Return="check" />
+    <CustomAction
+      Id="UninstallStormpetrelService"
+      FileKey="Bin_stormpetrel_server.exe"
+      ExeCommand="service uninstall"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="InstallStormpetrelService" Before="InstallFinalize">NOT REMOVE</Custom>
+      <Custom Action="UninstallStormpetrelService" Before="InstallFinalize">(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

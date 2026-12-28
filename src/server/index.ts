@@ -4,6 +4,8 @@ import { createApp } from "./app";
 import { defaultControlPlaneTokenPath, loadOrCreateControlToken } from "./control-plane-token";
 import { defaultPilotStorePath } from "./pilot-store";
 import { PilotRuntimeService } from "./runtime";
+import { PilotCutoverService } from "./cutover";
+import { SimpleConnectionService } from "./simple-connection";
 
 const port = Number.parseInt(process.env.STORMPETREL_PORT ?? "8787", 10);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -13,9 +15,13 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const pilotStorePath = process.env.STORMPETREL_PILOT_STORE ?? defaultPilotStorePath();
 const pilotConfigPath = process.env.STORMPETREL_PILOT_CONFIG;
 const runtimeService = new PilotRuntimeService({ pilotStorePath });
+const cutoverService = new PilotCutoverService({ runtimeService, pilotStorePath });
+const simpleConnectionService = new SimpleConnectionService({ runtimeService, cutoverService, pilotStorePath });
 const controlToken = loadOrCreateControlToken(defaultControlPlaneTokenPath(pilotStorePath));
 const app = createApp({
   runtimeService,
+  cutoverService,
+  simpleConnectionService,
   pilotStorePath,
   controlToken,
   ...(pilotConfigPath === undefined ? {} : { pilotConfigPath })
@@ -32,11 +38,18 @@ app.get("*", async (context) => {
   return context.html(await file.text());
 });
 
-try {
-  await runtimeService.restoreManagedMode();
-} catch (error) {
-  console.error("managed kernel startup failed", error);
-}
+void (async () => {
+  try {
+    await simpleConnectionService.restoreLastConnection();
+  } catch (error) {
+    console.error("automatic connection restore skipped", error);
+  }
+  try {
+    await runtimeService.restoreStartupBehavior();
+  } catch (error) {
+    console.error("startup restore failed", error);
+  }
+})();
 
 const server = Bun.serve({
   hostname: "127.0.0.1",

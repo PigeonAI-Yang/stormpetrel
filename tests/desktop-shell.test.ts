@@ -42,6 +42,10 @@ describe("Tauri desktop tray shell configuration", () => {
       icon: string[];
       resources: Record<string, string>;
       externalBin: string[];
+      windows: {
+        nsis: { installMode: string; installerHooks: string };
+        wix: { fragmentPaths: string[] };
+      };
     };
   };
 
@@ -69,6 +73,30 @@ describe("Tauri desktop tray shell configuration", () => {
     for (const icon of config.bundle.icon) {
       expect(existsSync(path.join(root, "src-tauri", icon))).toBe(true);
     }
+  });
+
+
+  test("requests one elevated install and installs the Windows service from both installer families", () => {
+    expect(config.bundle.windows.nsis).toEqual({
+      installMode: "perMachine",
+      installerHooks: "windows/hooks.nsh"
+    });
+    expect(config.bundle.windows.wix.fragmentPaths).toEqual(["windows/service-install.wxs"]);
+
+    const nsisHook = readProjectFile("src-tauri/windows/hooks.nsh");
+    expect(nsisHook).toContain("NSIS_HOOK_POSTINSTALL");
+    expect(nsisHook).toContain('stormpetrel-server.exe" service install');
+    expect(nsisHook).toContain("Abort");
+    expect(nsisHook).toContain("NSIS_HOOK_PREUNINSTALL");
+    expect(nsisHook).toContain('stormpetrel-server.exe" service uninstall');
+
+    const wixFragment = readProjectFile("src-tauri/windows/service-install.wxs");
+    expect(wixFragment).toContain('FileKey="Bin_stormpetrel_server.exe"');
+    expect(wixFragment).toContain('ExeCommand="service install"');
+    expect(wixFragment).toContain('Execute="deferred"');
+    expect(wixFragment).toContain('Impersonate="no"');
+    expect(wixFragment).toContain('Return="check"');
+    expect(wixFragment).toContain('ExeCommand="service uninstall"');
   });
 
   test("builds the desktop control-plane sidecar with Cargo instead of the Bun runtime", () => {
@@ -112,6 +140,9 @@ describe("Tauri desktop tray shell configuration", () => {
       "read_to_end",
       "kill_on_drop(true)",
       "stop_managed_server",
+      "reconcile_windows_autostart",
+      "configured_windows_autostart_enabled",
+      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
       "RunEvent::ExitRequested",
       "\"打开面板\"",
       "\"隐藏到托盘\"",
@@ -119,6 +150,7 @@ describe("Tauri desktop tray shell configuration", () => {
     ]) {
       expect(source).toContain(required);
     }
+    expect(source.match(/reconcile_windows_autostart\(\);/g)?.length).toBeGreaterThanOrEqual(2);
     expect(source).not.toContain("spawn_source_server");
     expect(source).not.toContain("bun.exe");
   });

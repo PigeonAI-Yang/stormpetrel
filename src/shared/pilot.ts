@@ -438,7 +438,7 @@ export function defaultPilotTunSettings(): PilotTunSettings {
 
 export const pilotRuntimeSettingsSchema = z.object({
   managedMode: z.boolean().default(false),
-  windowsAutostart: z.boolean().default(false),
+  windowsAutostart: z.boolean().default(true),
   systemProxy: z.boolean().default(false),
   tun: pilotTunSettingsSchema.default(() => defaultPilotTunSettings())
 });
@@ -549,6 +549,17 @@ export const rollbackAvailabilityResponseSchema = z.object({
   updatedAt: z.string().min(1).nullable()
 });
 export type RollbackAvailabilityResponse = z.infer<typeof rollbackAvailabilityResponseSchema>;
+
+
+export const simpleConnectionStateSchema = z.object({
+  version: z.literal(1),
+  state: z.enum(["connected", "disconnected"]),
+  selectedNodeId: identifierSchema.nullable().default(null),
+  updatedAt: z.string().min(1)
+});
+export type SimpleConnectionState = z.infer<typeof simpleConnectionStateSchema>;
+
+export const clashVergeConflictMessage = "检测到 Clash Verge 正在运行，请先退出它的代理后再连接";
 
 export const simpleConnectRequestSchema = z.object({
   nodeId: identifierSchema.optional()

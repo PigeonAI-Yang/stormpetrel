@@ -23,7 +23,9 @@ struct ProtectedKeyFile {
 #[cfg(windows)]
 fn protect_key_dpapi(key: &[u8]) -> Result<String, String> {
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_LOCAL_MACHINE, CRYPT_INTEGER_BLOB,
+    };
 
     let input = CRYPT_INTEGER_BLOB {
         cbData: key.len() as u32,
@@ -37,7 +39,7 @@ fn protect_key_dpapi(key: &[u8]) -> Result<String, String> {
             std::ptr::null(),
             std::ptr::null_mut(),
             std::ptr::null(),
-            0,
+            CRYPTPROTECT_LOCAL_MACHINE,
             &mut output,
         )
     };
@@ -99,7 +101,12 @@ fn unprotect_key_dpapi(_protected_base64: &str) -> Result<Vec<u8>, String> {
 
 fn parse_key_file(source: &str) -> Option<ProtectedKeyFile> {
     let payload = serde_json::from_str::<ProtectedKeyFile>(source).ok()?;
-    if payload.version != 1 || !matches!(payload.protection.as_str(), "dpapi" | "local-file") {
+    if payload.version != 1
+        || !matches!(
+            payload.protection.as_str(),
+            "dpapi" | "dpapi-local-machine" | "local-file"
+        )
+    {
         return None;
     }
     Some(payload)
@@ -111,7 +118,7 @@ fn load_or_create_master_key(key_file_path: &Path) -> Result<Vec<u8>, String> {
             let existing = parse_key_file(&source).ok_or_else(|| {
                 "Stormpetrel secret key is malformed; refusing to overwrite it".to_string()
             })?;
-            let key = if existing.protection == "dpapi" {
+            let key = if matches!(existing.protection.as_str(), "dpapi" | "dpapi-local-machine") {
                 unprotect_key_dpapi(&existing.key)?
             } else {
                 BASE64_STANDARD.decode(existing.key).map_err(|error| {
@@ -124,13 +131,31 @@ fn load_or_create_master_key(key_file_path: &Path) -> Result<Vec<u8>, String> {
                         .to_string(),
                 );
             }
+            if existing.protection == "dpapi" && cfg!(windows) {
+                let migrated_key = ProtectedKeyFile {
+                    version: 1,
+                    protection: "dpapi-local-machine".to_string(),
+                    key: protect_key_dpapi(&key)?,
+                };
+                let serialized = serde_json::to_string_pretty(&migrated_key)
+                    .map_err(|serialize_error| serialize_error.to_string())?;
+                write_text_file_atomic(key_file_path, &format!("{serialized}\n")).map_err(
+                    |write_error| {
+                        format!("unable to migrate the Stormpetrel secret key: {write_error}")
+                    },
+                )?;
+            }
             Ok(key)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut key = vec![0_u8; 32];
             rand::rng().fill_bytes(&mut key);
-            let protection = if cfg!(windows) { "dpapi" } else { "local-file" };
-            let stored_key = if protection == "dpapi" {
+            let protection = if cfg!(windows) {
+                "dpapi-local-machine"
+            } else {
+                "local-file"
+            };
+            let stored_key = if protection == "dpapi-local-machine" {
                 protect_key_dpapi(&key)?
             } else {
                 BASE64_STANDARD.encode(&key)

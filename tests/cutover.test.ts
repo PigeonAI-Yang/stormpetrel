@@ -87,6 +87,7 @@ function passingSelfCheck(): CutoverSelfCheck {
 async function createHarness(options: {
   readonly runnerValid?: boolean;
   readonly selfCheck?: CutoverSelfCheck;
+  readonly clashVergeRunning?: boolean;
 } = {}) {
   const directory = await createTempDirectory();
   const fakeDaemonPath = path.join(directory, "fake-daemon.js");
@@ -134,10 +135,10 @@ async function createHarness(options: {
   });
   await runtimeService.updateSettings({ managedMode: true });
 
-  const adapterCalls = { snapshot: 0, stop: 0, restore: 0 };
+  const adapterCalls = { snapshot: 0 };
   const snapshot: ClashVergeCutoverSnapshot = {
-    running: true,
-    processes: ["clash-verge.exe"],
+    running: options.clashVergeRunning === true,
+    processes: options.clashVergeRunning === true ? ["clash-verge.exe"] : [],
     capturedAt: "2026-12-27T10:00:00.000Z",
     executablePath: "C:\\Test\\Clash Verge.exe"
   };
@@ -153,14 +154,6 @@ async function createHarness(options: {
         adapterCalls.snapshot += 1;
         await Promise.resolve();
         return snapshot;
-      },
-      stop: async () => {
-        adapterCalls.stop += 1;
-        await Promise.resolve();
-      },
-      restore: async () => {
-        adapterCalls.restore += 1;
-        await Promise.resolve();
       }
     },
     selfChecker: {
@@ -213,7 +206,7 @@ async function waitForPhase(service: PilotCutoverService, phases: string[]): Pro
 }
 
 describe("safe TUN cutover", () => {
-  test("happy path validates, backs up, stops Clash Verge, applies TUN, confirms and commits", async () => {
+  test("happy path validates, backs up, never touches Clash Verge, applies TUN, confirms and commits", async () => {
     const harness = await createHarness();
 
     const started = await harness.api("/api/cutover/start", {
@@ -224,8 +217,8 @@ describe("safe TUN cutover", () => {
     const awaiting = cutoverStatusSchema.parse(await started.json());
     expect(awaiting.phase).toBe("awaiting-confirmation");
     expect(awaiting.backupDir).not.toBeNull();
-    expect(awaiting.audit.map((entry) => entry.step)).toEqual(["预检", "预检", "备份", "停止 Clash Verge", "启用 TUN", "限时自检", "等待确认"]);
-    expect(harness.adapterCalls).toEqual({ snapshot: 1, stop: 1, restore: 0 });
+    expect(awaiting.audit.map((entry) => entry.step)).toEqual(["预检", "预检", "备份", "检查 Clash Verge", "启用 TUN", "限时自检", "等待确认"]);
+    expect(harness.adapterCalls).toEqual({ snapshot: 1 });
     expect(harness.captured.yaml).toContain("tun:");
     expect(harness.captured.yaml).toContain("dns-hijack:");
 
@@ -242,7 +235,7 @@ describe("safe TUN cutover", () => {
     expect(active).toContain("tun:");
   });
 
-  test("self-check failure automatically rolls back Stormpetrel and restores Clash Verge", async () => {
+  test("self-check failure automatically rolls back Stormpetrel without touching Clash Verge", async () => {
     const harness = await createHarness({
       selfCheck: {
         kernelHealthy: true,
@@ -261,13 +254,13 @@ describe("safe TUN cutover", () => {
     const status = cutoverStatusSchema.parse(await response.json());
     expect(status.phase).toBe("rolled-back");
     expect(status.failureReason).toContain("出口探测没有返回结果");
-    expect(harness.adapterCalls).toEqual({ snapshot: 1, stop: 1, restore: 1 });
+    expect(harness.adapterCalls).toEqual({ snapshot: 1 });
     expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(false);
     const active = await readFile(path.join(harness.runtimeDir, "active.yaml"), "utf8");
     expect(active).not.toContain("tun:");
   });
 
-  test("confirmation timeout automatically rolls back and restores Clash Verge", async () => {
+  test("confirmation timeout automatically rolls back without touching Clash Verge", async () => {
     const harness = await createHarness();
     const response = await harness.api("/api/cutover/start", {
       method: "POST",
@@ -281,11 +274,11 @@ describe("safe TUN cutover", () => {
     const status = harness.cutoverService.getStatus();
     expect(status.phase).toBe("rolled-back");
     expect(status.failureReason).toContain("确认时限已到");
-    expect(harness.adapterCalls.restore).toBe(1);
+    expect(harness.adapterCalls.snapshot).toBe(1);
     expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(false);
   });
 
-  test("bad candidate config fails pre-flight before snapshotting or stopping Clash Verge", async () => {
+  test("bad candidate config fails pre-flight after the read-only conflict check and before any system change", async () => {
     const harness = await createHarness({ runnerValid: false });
 
     const response = await harness.api("/api/cutover/start", {
@@ -296,7 +289,24 @@ describe("safe TUN cutover", () => {
     expect(response.status).toBe(200);
     const status = cutoverStatusSchema.parse(await response.json());
     expect(status.failureReason).toContain("候选 TUN 配置预检失败");
-    expect(harness.adapterCalls).toEqual({ snapshot: 0, stop: 0, restore: 0 });
+    expect(harness.adapterCalls).toEqual({ snapshot: 1 });
     expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(false);
   });
+
+
+  test("running Clash Verge stops cutover before validation or any system change", async () => {
+    const harness = await createHarness({ clashVergeRunning: true });
+
+    const response = await harness.api("/api/cutover/start", {
+      method: "POST",
+      body: { timeoutSec: 30, autoConfirm: false }
+    });
+
+    expect(response.status).toBe(400);
+    expect(harness.adapterCalls).toEqual({ snapshot: 1 });
+    expect(harness.captured.yaml).toBeUndefined();
+    expect((await harness.runtimeService.getSettings()).tun.enabled).toBe(false);
+    expect(harness.cutoverService.getStatus().phase).toBe("idle");
+  });
+
 });

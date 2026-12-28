@@ -65,7 +65,7 @@ proxies:
     expect(persisted).toContain("secret.example.test");
 
     const keyText = await readFile(secretKeyPathForStore(storePath), "utf8");
-    expect(keyText).toContain(process.platform === "win32" ? '"dpapi"' : '"local-file"');
+    expect(keyText).toContain(process.platform === "win32" ? '"dpapi-local-machine"' : '"local-file"');
     expect(keyText).not.toContain("fixture-password");
 
     const loaded = await loadPilotStore(storePath);

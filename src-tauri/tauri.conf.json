@@ -45,6 +45,17 @@
     },
     "externalBin": [
       "binaries/stormpetrel-server"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "windows/hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "windows/service-install.wxs"
+        ]
+      }
+    }
   }
 }

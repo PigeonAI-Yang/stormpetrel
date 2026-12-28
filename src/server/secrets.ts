@@ -19,7 +19,7 @@ const sensitiveNodeKeys = new Set([
 
 interface ProtectedKeyFile {
   readonly version: 1;
-  readonly protection: "dpapi" | "local-file";
+  readonly protection: "dpapi" | "dpapi-local-machine" | "local-file";
   readonly key: string;
 }
 
@@ -72,14 +72,14 @@ ${scriptBody}
 
 async function protectKeyDpapi(key: Buffer): Promise<string> {
   return runPowerShellDpapi(
-    "$protectedBytes = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser);\n[Console]::Out.Write([Convert]::ToBase64String($protectedBytes));",
+    "$protectedBytes = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine);\n[Console]::Out.Write([Convert]::ToBase64String($protectedBytes));",
     key.toString("base64")
   );
 }
 
 async function unprotectKeyDpapi(protectedBase64: string): Promise<Buffer> {
   const plainBase64 = await runPowerShellDpapi(
-    "$plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser);\n[Console]::Out.Write([Convert]::ToBase64String($plainBytes));",
+    "$plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine);\n[Console]::Out.Write([Convert]::ToBase64String($plainBytes));",
     protectedBase64
   );
   return Buffer.from(plainBase64, "base64");
@@ -91,7 +91,7 @@ function parseKeyFile(source: string): ProtectedKeyFile | null {
     if (payload.version !== 1 || typeof payload.key !== "string") {
       return null;
     }
-    if (payload.protection !== "dpapi" && payload.protection !== "local-file") {
+    if (payload.protection !== "dpapi" && payload.protection !== "dpapi-local-machine" && payload.protection !== "local-file") {
       return null;
     }
     return { version: 1, protection: payload.protection, key: payload.key };
@@ -121,18 +121,25 @@ async function loadOrCreateMasterKey(keyFilePath: string): Promise<Buffer> {
     if (existing === null) {
       throw new Error("Stormpetrel secret key is malformed; refusing to overwrite it");
     }
-    const key = existing.protection === "dpapi"
+    const key = existing.protection === "dpapi" || existing.protection === "dpapi-local-machine"
       ? await unprotectKeyDpapi(existing.key)
       : Buffer.from(existing.key, "base64");
     if (key.length !== 32) {
       throw new Error("Stormpetrel secret key has an invalid length; refusing to overwrite it");
     }
+    if (existing.protection === "dpapi" && process.platform === "win32") {
+      await writeKeyFile(keyFilePath, {
+        version: 1,
+        protection: "dpapi-local-machine",
+        key: await protectKeyDpapi(key)
+      });
+    }
     return key;
   }
 
   const key = randomBytes(32);
-  const protection = process.platform === "win32" ? "dpapi" : "local-file";
-  const storedKey = protection === "dpapi" ? await protectKeyDpapi(key) : key.toString("base64");
+  const protection = process.platform === "win32" ? "dpapi-local-machine" : "local-file";
+  const storedKey = protection === "dpapi-local-machine" ? await protectKeyDpapi(key) : key.toString("base64");
   await writeKeyFile(keyFilePath, { version: 1, protection, key: storedKey });
   return key;
 }
