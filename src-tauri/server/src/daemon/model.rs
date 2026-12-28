@@ -619,6 +619,30 @@ pub struct StartCutoverRequest {
     pub auto_confirm: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimpleConnectRequest {
+    #[serde(rename = "nodeId")]
+    pub node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimpleSelectNodeRequest {
+    #[serde(rename = "nodeId")]
+    pub node_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimpleConnectionResponse {
+    pub connected: bool,
+    #[serde(rename = "selectedNodeId")]
+    pub selected_node_id: Option<String>,
+    #[serde(rename = "selectedNodeName")]
+    pub selected_node_name: Option<String>,
+    pub model: PilotPublicModel,
+    pub runtime: PilotRuntimeResponse,
+    pub cutover: CutoverStatus,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreatePilotChainRequest {
     pub name: Option<String>,

@@ -14,6 +14,7 @@ pub mod reload;
 pub mod runtime;
 pub mod secrets;
 pub mod server;
+pub mod simple;
 pub mod store;
 pub mod supervisor;
 pub mod util;
