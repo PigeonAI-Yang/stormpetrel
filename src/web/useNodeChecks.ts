@@ -10,9 +10,10 @@ interface UseNodeChecksInput {
   readonly client: PilotClient;
   readonly modelData: PilotModelResponse | null;
   readonly reloadModel: () => void;
+  readonly autoCheckEnabled?: boolean;
 }
 
-export function useNodeChecks({ client, modelData, reloadModel }: UseNodeChecksInput): {
+export function useNodeChecks({ client, modelData, reloadModel, autoCheckEnabled = true }: UseNodeChecksInput): {
   readonly importing: boolean;
   readonly checkingAll: boolean;
   readonly pendingNodeIds: ReadonlySet<string>;
@@ -62,7 +63,7 @@ export function useNodeChecks({ client, modelData, reloadModel }: UseNodeChecksI
 
   useEffect(() => {
     const currentModel = modelData?.model;
-    if (currentModel == null || autoCheckStarted.current) {
+    if (!autoCheckEnabled || currentModel == null || autoCheckStarted.current) {
       return;
     }
     autoCheckStarted.current = true;
@@ -70,7 +71,7 @@ export function useNodeChecks({ client, modelData, reloadModel }: UseNodeChecksI
     if (hasUncheckedNode) {
       checkNodes();
     }
-  }, [checkNodes, modelData]);
+  }, [autoCheckEnabled, checkNodes, modelData]);
 
   const importClash = useCallback(() => {
     setActionError(null);

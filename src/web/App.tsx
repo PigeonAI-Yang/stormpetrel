@@ -1,12 +1,14 @@
 import { useCallback, useMemo, useState } from "react";
 import type { ControllerSettings } from "../shared/control-plane";
 import type { UpdatePilotRuntimeSettingsRequest } from "../shared/pilot";
-import { createPilotClient, loadControllerSettings, saveControllerSettings } from "./api";
+import type { InterfaceMode } from "../shared/simple-mode";
+import { createPilotClient, loadControllerSettings, loadInterfaceMode, saveControllerSettings, saveInterfaceMode } from "./api";
 import { NodesPage } from "./components/NodesPage";
 import { OverviewPage } from "./components/OverviewPage";
 import { PreviewHost } from "./components/PreviewHost";
 import { RoutingPage } from "./components/RoutingPage";
 import { SettingsPage } from "./components/SettingsPage";
+import { SimpleModePage } from "./components/SimpleModePage";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceHeader } from "./components/WorkspaceHeader";
 import { usePolling } from "./hooks";
@@ -21,6 +23,7 @@ function errorMessage(error: unknown): string {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
+  const [interfaceMode, setInterfaceModeState] = useState<InterfaceMode>(() => loadInterfaceMode());
   const [settings, setSettings] = useState<ControllerSettings>(() => loadControllerSettings());
   const theme = useTheme();
   const client = useMemo(() => createPilotClient(settings), [settings]);
@@ -30,7 +33,18 @@ export default function App() {
   const reloadModel = model.reload;
   const reloadRuntime = runtime.reload;
   const workflow = usePilotWorkflow({ client, onModelChanged: reloadModel, onRuntimeChanged: reloadRuntime });
-  const nodeChecks = useNodeChecks({ client, modelData: model.state.data, reloadModel });
+  const nodeChecks = useNodeChecks({
+    client,
+    modelData: model.state.data,
+    reloadModel,
+    autoCheckEnabled: interfaceMode !== "simple"
+  });
+  const checkNodes = nodeChecks.checkNodes;
+  const checkAllNodes = useCallback(() => checkNodes(), [checkNodes]);
+  const switchInterfaceMode = useCallback((mode: InterfaceMode) => {
+    saveInterfaceMode(mode);
+    setInterfaceModeState(mode);
+  }, []);
 
   function saveSettings(nextSettings: ControllerSettings): void {
     saveControllerSettings(nextSettings);
@@ -47,6 +61,39 @@ export default function App() {
   const controller = health.state.data?.controller;
   const controllerConnected = controller === undefined ? null : controller.connected;
   const pilotModel = model.state.data?.model ?? null;
+  const previewHost = (
+    <PreviewHost
+      open={workflow.previewOpen}
+      preview={workflow.preview}
+      applying={workflow.applying}
+      applyResult={workflow.applyResult}
+      applyError={workflow.applyError}
+      onClose={workflow.closePreview}
+      onApply={workflow.applyPreview}
+    />
+  );
+
+  if (interfaceMode === "simple") {
+    return (
+      <>
+        <SimpleModePage
+          client={client}
+          modelState={model.state}
+          runtime={runtime.state.data}
+          importing={nodeChecks.importing}
+          checkingAll={nodeChecks.checkingAll}
+          pendingNodeIds={nodeChecks.pendingNodeIds}
+          refreshError={nodeChecks.actionError}
+          onImport={nodeChecks.importClash}
+          onRefresh={checkAllNodes}
+          onModelChanged={reloadModel}
+          onRuntimeChanged={reloadRuntime}
+          onProfessionalMode={() => switchInterfaceMode("professional")}
+        />
+        {previewHost}
+      </>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -67,6 +114,7 @@ export default function App() {
           rollbackAvailable={workflow.rollbackAvailable}
           onPreview={workflow.showPreview}
           onRollback={workflow.rollback}
+          onSimpleMode={() => switchInterfaceMode("simple")}
         />
         <div className="content-viewport">
           <div className="page-container">
@@ -130,15 +178,7 @@ export default function App() {
           </div>
         </div>
       </main>
-      <PreviewHost
-        open={workflow.previewOpen}
-        preview={workflow.preview}
-        applying={workflow.applying}
-        applyResult={workflow.applyResult}
-        applyError={workflow.applyError}
-        onClose={workflow.closePreview}
-        onApply={workflow.applyPreview}
-      />
+      {previewHost}
     </div>
   );
 }

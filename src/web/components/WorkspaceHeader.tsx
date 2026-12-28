@@ -8,6 +8,7 @@ interface WorkspaceHeaderProps {
   readonly rollbackAvailable: boolean;
   readonly onPreview: () => void;
   readonly onRollback: () => void;
+  readonly onSimpleMode?: () => void;
 }
 
 export function WorkspaceHeader({
@@ -17,7 +18,8 @@ export function WorkspaceHeader({
   busyAction,
   rollbackAvailable,
   onPreview,
-  onRollback
+  onRollback,
+  onSimpleMode
 }: WorkspaceHeaderProps) {
   const definition = workspaceTabDefinition(tab);
   return (
@@ -27,6 +29,9 @@ export function WorkspaceHeader({
         <p>{definition.subtitle}</p>
       </div>
       <div className="workspace-actions">
+        {onSimpleMode === undefined ? null : (
+          <button type="button" className="button-secondary" onClick={onSimpleMode}>简洁模式</button>
+        )}
         {rollbackAvailable ? (
           <button type="button" className="button-danger" disabled={busy} onClick={onRollback}>
             {busyAction === "rollback" ? "正在回退…" : "一键回退"}

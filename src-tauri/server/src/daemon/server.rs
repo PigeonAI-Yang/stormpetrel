@@ -12,6 +12,7 @@ use crate::daemon::preview::create_pilot_preview;
 use crate::daemon::probe::{probe_nodes, MixedPortExitIpFetcher};
 use crate::daemon::reload::{apply_config_yaml, rollback_config_file, validate_config_yaml};
 use crate::daemon::runtime::PilotRuntimeService;
+use crate::daemon::simple::{SimpleConnectionService, SimpleConnectionSnapshot};
 use crate::daemon::store::{load_pilot_store, save_pilot_store};
 use crate::daemon::util::{default_pilot_config_path, now_iso};
 use axum::body::Bytes;
@@ -111,6 +112,7 @@ pub struct AppState {
     pub pilot_config_path: Option<PathBuf>,
     pub runtime: PilotRuntimeService,
     pub cutover: PilotCutoverService,
+    pub simple: SimpleConnectionService,
     pub web_root: PathBuf,
     control_token: String,
     exit_ip_fetcher: Arc<Mutex<Option<Arc<MixedPortExitIpFetcher>>>>,
@@ -125,6 +127,11 @@ impl AppState {
         control_token: String,
     ) -> Self {
         let cutover = PilotCutoverService::production(runtime.clone(), pilot_store_path.clone());
+        let simple = SimpleConnectionService::production(
+            runtime.clone(),
+            cutover.clone(),
+            pilot_store_path.clone(),
+        );
         Self {
             default_base_url: std::env::var("MIHOMO_CONTROLLER_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:9090".to_string()),
@@ -135,6 +142,7 @@ impl AppState {
             pilot_config_path,
             runtime,
             cutover,
+            simple,
             web_root,
             control_token,
             exit_ip_fetcher: Arc::new(Mutex::new(None)),
@@ -367,6 +375,23 @@ async fn save_validated_config(
     let mut next = store.clone();
     next.config = config;
     save_pilot_store(&state.pilot_store_path, &next).map_err(ApiError::internal)
+}
+
+fn simple_connection_payload(snapshot: SimpleConnectionSnapshot) -> SimpleConnectionResponse {
+    let selected_node = snapshot
+        .store
+        .config
+        .nodes
+        .iter()
+        .find(|node| node.id == snapshot.store.config.daily_failover.primary_id);
+    SimpleConnectionResponse {
+        connected: snapshot.runtime.settings.tun.enabled && snapshot.runtime.supervisor.running,
+        selected_node_id: selected_node.map(|node| node.id.clone()),
+        selected_node_name: selected_node.map(|node| node.name.clone()),
+        model: to_public_model(&snapshot.store),
+        runtime: snapshot.runtime,
+        cutover: snapshot.cutover,
+    }
 }
 
 fn automatic_chain_name(
@@ -643,6 +668,52 @@ async fn update_pilot_settings(
         .runtime
         .update_settings(input)
         .await
+        .map(Json)
+        .map_err(ApiError::input)
+}
+
+async fn simple_connect(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<SimpleConnectionResponse>> {
+    let input = if body.is_empty() {
+        SimpleConnectRequest { node_id: None }
+    } else {
+        parse_json_body::<SimpleConnectRequest>(&body)?
+    };
+    if input
+        .node_id
+        .as_ref()
+        .is_some_and(|node_id| !valid_identifier(node_id))
+    {
+        return Err(contract_error());
+    }
+    state
+        .simple
+        .connect(input.node_id.as_deref())
+        .await
+        .map(simple_connection_payload)
+        .map(Json)
+        .map_err(ApiError::input)
+}
+
+async fn simple_select_node(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<SimpleConnectionResponse>> {
+    let input = parse_json_body::<SimpleSelectNodeRequest>(&body)?;
+    if !valid_identifier(&input.node_id) {
+        return Err(contract_error());
+    }
+    state
+        .simple
+        .select_node(&input.node_id)
+        .await
+        .map(simple_connection_payload)
+        .map(Json)
+        .map_err(ApiError::input)
+}
+
+async fn simple_disconnect(State(state): State<AppState>) -> ApiResult<Json<SimpleConnectionResponse>> {
+    state
+        .simple
+        .disconnect()
+        .await
+        .map(simple_connection_payload)
         .map(Json)
         .map_err(ApiError::input)
 }
@@ -1506,6 +1577,9 @@ pub fn create_router(state: AppState) -> Router {
             "/api/pilot/settings",
             get(pilot_settings).patch(update_pilot_settings),
         )
+        .route("/api/pilot/simple/connect", post(simple_connect))
+        .route("/api/pilot/simple/select", post(simple_select_node))
+        .route("/api/pilot/simple/disconnect", post(simple_disconnect))
         .route("/api/pilot/shutdown", post(pilot_shutdown))
         .route("/api/health", get(health))
         .route("/api/pilot/model", get(pilot_model))
@@ -1541,4 +1615,121 @@ pub fn create_router(state: AppState) -> Router {
         .fallback(spa_index)
         .layer(middleware::from_fn(client_header_guard))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::simple::test_support::simple_harness;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn test_state(
+        harness: &crate::daemon::simple::test_support::SimpleHarness,
+    ) -> AppState {
+        let runtime = PilotRuntimeService::with_settings_path(
+            Some(harness.store_path.clone()),
+            harness.directory.join("runtime-settings.json"),
+        );
+        let cutover = PilotCutoverService::production(runtime.clone(), harness.store_path.clone());
+        AppState {
+            default_base_url: "http://127.0.0.1:9090".to_string(),
+            default_secret: None,
+            pilot_store_path: harness.store_path.clone(),
+            pilot_config_path: None,
+            runtime,
+            cutover,
+            simple: harness.service.clone(),
+            web_root: harness.directory.clone(),
+            control_token: "test-control-token".to_string(),
+            exit_ip_fetcher: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    async fn post_json(router: &Router, uri: &str, body: &str) -> Response {
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(PILOT_CLIENT_HEADER_NAME, PILOT_CLIENT_HEADER_VALUE)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .expect("test request should build"),
+            )
+            .await
+            .expect("router should respond")
+    }
+
+    async fn response_bytes(response: Response) -> Bytes {
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body should read")
+    }
+
+    #[tokio::test]
+    async fn simple_routes_are_registered_and_return_json_connection_contracts() {
+        let harness = simple_harness(PilotRuntimeSettings::default(), true);
+        let router = create_router(test_state(&harness));
+
+        let connect = post_json(&router, "/api/pilot/simple/connect", "{}").await;
+        assert_eq!(connect.status(), StatusCode::OK);
+        assert!(connect
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/json")));
+        let connect_bytes = response_bytes(connect).await;
+        let connected: SimpleConnectionResponse =
+            serde_json::from_slice(&connect_bytes).expect("connect response should match contract");
+        assert!(connected.connected);
+        assert_eq!(connected.selected_node_id.as_deref(), Some("direct-fast"));
+        assert_eq!(connected.selected_node_name.as_deref(), Some("日本 02"));
+
+        let select = post_json(
+            &router,
+            "/api/pilot/simple/select",
+            r#"{"nodeId":"direct-main"}"#,
+        )
+        .await;
+        assert_eq!(select.status(), StatusCode::OK);
+        let select_bytes = response_bytes(select).await;
+        let selected: SimpleConnectionResponse =
+            serde_json::from_slice(&select_bytes).expect("select response should match contract");
+        assert!(selected.connected);
+        assert_eq!(selected.selected_node_id.as_deref(), Some("direct-main"));
+
+        let disconnect = post_json(&router, "/api/pilot/simple/disconnect", "{}").await;
+        assert_eq!(disconnect.status(), StatusCode::OK);
+        let disconnect_bytes = response_bytes(disconnect).await;
+        let disconnected: SimpleConnectionResponse = serde_json::from_slice(&disconnect_bytes)
+            .expect("disconnect response should match contract");
+        assert!(!disconnected.connected);
+        assert!(disconnected.runtime.settings.managed_mode);
+        assert!(!disconnected.runtime.settings.tun.enabled);
+    }
+
+    #[tokio::test]
+    async fn simple_connect_returns_problem_json_instead_of_spa_fallback_when_no_node_is_usable() {
+        let harness = simple_harness(PilotRuntimeSettings::default(), false);
+        let router = create_router(test_state(&harness));
+
+        let response = post_json(&router, "/api/pilot/simple/connect", "{}").await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/problem+json")));
+        let body = response_bytes(response).await;
+        let problem: serde_json::Value =
+            serde_json::from_slice(&body).expect("error should be problem json");
+        assert!(problem["detail"]
+            .as_str()
+            .expect("problem detail should be text")
+            .contains("请先点“刷新”"));
+    }
 }
