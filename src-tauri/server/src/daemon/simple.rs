@@ -542,7 +542,7 @@ pub(crate) mod test_support {
                     exit_ip_probe: true,
                     detail: None,
                 });
-         
+
                 status.audit.push(CutoverAuditEntry {
                     at: now_iso(),
                     step: "测试".to_string(),
