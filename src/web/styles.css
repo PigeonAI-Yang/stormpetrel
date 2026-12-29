@@ -60,6 +60,7 @@
 }
 
 :root {
+  --font-size-min: 12px;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
   font-size: 14px;
   line-height: 1.45;
@@ -217,7 +218,7 @@ code {
   margin-top: 1px;
   overflow: hidden;
   color: var(--faint);
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -227,7 +228,7 @@ code {
   border-radius: 999em;
   padding: 1px 5px;
   color: var(--faint);
-  font-size: 0.66rem;
+  font-size: var(--font-size-min);
   font-weight: 650;
 }
 
@@ -288,7 +289,7 @@ code {
   gap: 7px;
   min-height: 24px;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
   font-weight: 620;
 }
 
@@ -334,7 +335,7 @@ code {
   padding: 3px 4px;
   background: transparent;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
   font-weight: 620;
 }
 
@@ -388,7 +389,7 @@ code {
   margin: 0;
   overflow: hidden;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -589,7 +590,7 @@ code {
   padding: 9px 12px;
   background: var(--warning-soft);
   color: var(--warning);
-  font-size: 0.8rem;
+  font-size: var(--font-size-min);
 }
 
 .conflict-banner strong {
@@ -643,14 +644,14 @@ code {
 
 .hero-facts dt {
   color: var(--faint);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
 }
 
 .hero-facts dd {
   margin: 0;
   overflow: hidden;
   color: var(--ink);
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
   font-weight: 610;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -669,7 +670,7 @@ code {
 .metric-tile span {
   display: block;
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
   font-weight: 640;
 }
 
@@ -715,6 +716,21 @@ code {
   border: 1px solid var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.workspace-actions .button-primary,
+.workspace-actions .button-secondary,
+.workspace-actions .button-danger,
+.overview-page .button-primary,
+.overview-page .button-secondary,
+.overview-page .button-danger,
+.overview-page .text-action,
+.overview-page .section-kicker,
+.overview-page .state-pill,
+.overview-page .inline-error,
+.page-action-error,
+.page-notice {
+  font-size: var(--font-size-min);
 }
 
 .page-action-error,
@@ -1917,6 +1933,11 @@ td {
 @media (max-width: 980px) {
   .app-shell {
     grid-template-columns: 190px 1fr;
+  }
+
+  .sidebar-brand {
+    gap: 8px;
+    padding-inline: 8px;
   }
 
   .content-viewport {

@@ -65,7 +65,7 @@ export function OverviewPage({
   const aiGroup = runtime?.proxyGroups.find((group) => group.name === "AI-LOCK");
 
   return (
-    <div className="page-stack">
+    <div className="overview-page page-stack">
       {runtime?.clashVerge.running === true ? (
         <div className="conflict-banner" role="status">
           <strong>检测到 Clash Verge 正在运行</strong>
