@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  checkAgentEntryContract,
   checkApiClientGuard,
   checkCorePurity,
   checkFrontendDesignGates,
@@ -146,7 +147,7 @@ describe("executable architecture guard", () => {
     expect(failures.every((failure) => failure.rule === "hard-gate-scripts")).toBe(true);
   });
 
-  test("fails always-on agent prose files in the repository root", () => {
+  test("fails nonstandard always-on agent prose files in the repository root", () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "stormpetrel-guard-prose-test-"));
     try {
       for (const file of ["AGENTS.md", "CLAUDE.md", ".cursorrules"]) {
@@ -155,8 +156,47 @@ describe("executable architecture guard", () => {
 
       const failures = checkNoAlwaysOnAgentProse(root);
 
-      expect(failures).toHaveLength(3);
+      expect(failures).toHaveLength(2);
       expect(failures.every((failure) => failure.rule === "no-prose-agent-rules")).toBe(true);
+      expect(failures.map((failure) => failure.file)).not.toContain("AGENTS.md");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("requires a complete machine-checked AGENTS entry", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "stormpetrel-guard-agents-test-"));
+    try {
+      expect(checkAgentEntryContract(root).map((failure) => failure.rule)).toEqual(["agents-entry-required"]);
+
+      writeFileSync(path.join(root, "AGENTS.md"), "## 强制门禁\n", "utf8");
+      const failures = checkAgentEntryContract(root);
+
+      expect(failures.length).toBeGreaterThan(0);
+      expect(failures.every((failure) => failure.rule === "agents-entry-contract")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("passes a compact valid AGENTS entry and rejects machine paths in its default section", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "stormpetrel-guard-agents-valid-test-"));
+    const validEntry = [
+      "# AGENTS.md",
+      "## 强制门禁",
+      "门禁不全绿不提交",
+      "## 门禁覆盖",
+      "## 架构合同",
+      "## 门禁文件改动授权",
+      "## 默认开发方式（pstack / 土豆姐）",
+      "修 bug 先复现再修根因"
+    ].join("\n");
+    try {
+      writeFileSync(path.join(root, "AGENTS.md"), validEntry, "utf8");
+      expect(checkAgentEntryContract(root)).toEqual([]);
+
+      writeFileSync(path.join(root, "AGENTS.md"), `${validEntry}\nZ:\\machine\\example`, "utf8");
+      expect(checkAgentEntryContract(root).map((failure) => failure.rule)).toContain("agents-entry-contract");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
