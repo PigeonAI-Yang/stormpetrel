@@ -185,10 +185,47 @@ export function checkFrontendDesignGates(source: string, file = "src/web/styles.
 }
 
 export function checkNoAlwaysOnAgentProse(root: string): GuardViolation[] {
-  const forbidden = ["AGENTS.md", "CLAUDE.md", ".cursorrules"] as const;
+  const forbidden = ["CLAUDE.md", ".cursorrules"] as const;
   return forbidden.flatMap((file) => existsSync(path.join(root, file))
     ? [violation("no-prose-agent-rules", file, "encode enforceable rules in scripts/guard.ts, package scripts, types, or tests instead of always-on agent prose")]
     : []);
+}
+
+const requiredAgentsEntryContent = [
+  "## 强制门禁",
+  "## 门禁覆盖",
+  "## 架构合同",
+  "## 门禁文件改动授权",
+  "## 默认开发方式（pstack / 土豆姐）",
+  "门禁不全绿不提交",
+  "修 bug 先复现再修根因"
+] as const;
+
+export function checkAgentEntryContract(root: string): GuardViolation[] {
+  const file = "AGENTS.md";
+  const agentsPath = path.join(root, file);
+  if (!existsSync(agentsPath)) {
+    return [violation("agents-entry-required", file, "the standard machine-checked AGENTS.md repository entry is required")];
+  }
+
+  const source = readFileSync(agentsPath, "utf8");
+  const failures: GuardViolation[] = [];
+  const lineCount = source.length === 0 ? 0 : source.split(/\r?\n/).length;
+  if (lineCount > 120) {
+    failures.push(violation("agents-entry-contract", file, `AGENTS.md must stay at or below 120 lines; this file has ${lineCount}`));
+  }
+  for (const required of requiredAgentsEntryContent) {
+    if (!source.includes(required)) {
+      failures.push(violation("agents-entry-contract", file, `AGENTS.md is missing required content: ${required}`));
+    }
+  }
+
+  const defaultSectionIndex = source.indexOf("## 默认开发方式（pstack / 土豆姐）");
+  const defaultSection = defaultSectionIndex >= 0 ? source.slice(defaultSectionIndex) : "";
+  if (/[A-Za-z]:\\|yangda01/i.test(defaultSection)) {
+    failures.push(violation("agents-entry-contract", file, "the default development section must not contain personal identifiers or machine paths"));
+  }
+  return failures;
 }
 
 function collectSourceFiles(root: string, relativeDirectory: string): SourceFile[] {
@@ -223,7 +260,8 @@ export function runGuard(root = process.cwd()): GuardViolation[] {
     ...checkCorePurity(sourceFiles),
     ...checkReactComponentSize(sourceFiles),
     ...checkFrontendDesignGates(readRequiredFile(root, "src/web/styles.css")),
-    ...checkNoAlwaysOnAgentProse(root)
+    ...checkNoAlwaysOnAgentProse(root),
+    ...checkAgentEntryContract(root)
   ];
 }
 
