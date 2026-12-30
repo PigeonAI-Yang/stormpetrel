@@ -439,7 +439,7 @@ code {
   border: 1px solid transparent;
   border-radius: 7px;
   padding: 6px 11px;
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
   font-weight: 650;
   white-space: nowrap;
 }
@@ -504,7 +504,7 @@ code {
   border: 1px solid var(--border);
   border-radius: 999em;
   padding: 3px 8px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
   font-weight: 680;
   line-height: 1.2;
   white-space: nowrap;
@@ -570,7 +570,7 @@ code {
 .section-kicker {
   margin: 0 0 3px;
   color: var(--faint);
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
   font-weight: 720;
   letter-spacing: 0.03em;
 }
@@ -578,7 +578,7 @@ code {
 .muted-line {
   margin: 4px 0 0;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
 }
 
 .conflict-banner {
@@ -696,7 +696,7 @@ code {
 .workflow-notice {
   border-radius: 8px;
   padding: 9px 11px;
-  font-size: 0.8rem;
+  font-size: var(--font-size-min);
 }
 
 .action-error,
@@ -747,7 +747,7 @@ code {
   max-width: 72ch;
   margin: 5px 0 0;
   color: var(--muted);
-  font-size: 0.79rem;
+  font-size: var(--font-size-min);
 }
 
 .chain-form {
@@ -768,7 +768,7 @@ code {
   gap: 6px;
   min-width: 0;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
   font-weight: 650;
 }
 
@@ -789,7 +789,7 @@ code {
   padding: 6px 9px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
 }
 
 .chain-form input::placeholder,
@@ -814,7 +814,7 @@ code {
 .workflow-hint {
   margin: 6px 0;
   color: var(--faint);
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
 }
 
 .chain-list {
@@ -842,7 +842,7 @@ code {
 .chain-route strong {
   display: block;
   overflow: hidden;
-  font-size: 0.84rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -852,7 +852,7 @@ code {
   margin-top: 2px;
   overflow: hidden;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -863,7 +863,7 @@ code {
   align-items: center;
   gap: 7px;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
   font-weight: 620;
 }
 
@@ -880,7 +880,7 @@ code {
 .role-editor summary {
   color: var(--muted);
   cursor: pointer;
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
   font-weight: 650;
 }
 
@@ -897,7 +897,7 @@ code {
   gap: 8px;
   align-items: center;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
 }
 
 .role-grid label span {
@@ -922,7 +922,7 @@ code {
 
 .field-label {
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
   font-weight: 680;
 }
 
@@ -962,7 +962,7 @@ code {
 
 .check-card strong {
   display: block;
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
 }
 
 .check-card small {
@@ -970,7 +970,7 @@ code {
   margin-top: 2px;
   overflow-wrap: anywhere;
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
   line-height: 1.35;
 }
 
@@ -996,7 +996,7 @@ code {
   padding: 3px 8px;
   background: var(--surface-raised);
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
 }
 
 .domain-chip:hover:not(:disabled) {
@@ -1023,13 +1023,13 @@ code {
 }
 
 .ai-drift-alert strong {
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
 }
 
 .ai-drift-alert span {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
 }
 
 .ai-drift-alert button {
@@ -1055,14 +1055,14 @@ code {
 .lock-status-grid span {
   display: block;
   color: var(--faint);
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
 }
 
 .lock-status-grid strong {
   display: block;
   margin-top: 2px;
   overflow: hidden;
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1107,13 +1107,13 @@ code {
   border-radius: 50%;
   background: var(--primary-soft);
   color: var(--primary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
   font-weight: 720;
 }
 
 .backup-order-row strong {
   overflow: hidden;
-  font-size: 0.8rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1126,7 +1126,7 @@ code {
 .order-actions .button-secondary {
   min-height: 26px;
   padding: 3px 7px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
 }
 
 .node-panel {
@@ -1162,7 +1162,7 @@ code {
   padding: 3px 8px;
   background: transparent;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--font-size-min);
   font-weight: 640;
 }
 
@@ -1189,7 +1189,7 @@ code {
   padding: 8px 14px 6px;
   border-bottom: 1px solid var(--border);
   color: var(--faint);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
   font-weight: 720;
 }
 
@@ -1231,7 +1231,7 @@ code {
 .node-identity strong {
   display: block;
   overflow: hidden;
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1243,19 +1243,19 @@ code {
   margin-top: 1px;
   overflow: hidden;
   color: var(--faint);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .node-status-cell span {
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
   font-weight: 650;
 }
 
 .latency-value {
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
   font-weight: 700;
   text-align: right;
 }
@@ -1275,7 +1275,7 @@ code {
 .node-ip-cell {
   overflow: hidden;
   color: var(--muted);
-  font-size: 0.73rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1289,7 +1289,7 @@ code {
   padding: 2px 6px;
   background: var(--surface-raised);
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1297,18 +1297,18 @@ code {
 .role-select {
   min-height: 28px;
   padding: 3px 6px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
 }
 
 .node-list-row .row-action {
   min-height: 28px;
   padding: 3px 7px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
 }
 
 .privacy-note {
   padding: 8px 14px 2px;
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
 }
 
 .empty-state {
@@ -1336,7 +1336,7 @@ code {
   max-width: 58ch;
   margin: 7px auto 14px;
   color: var(--muted);
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
 }
 
 .empty-inline {
@@ -1345,7 +1345,7 @@ code {
   border-radius: 8px;
   padding: 16px;
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-min);
   text-align: center;
 }
 
@@ -1362,7 +1362,7 @@ code {
 .settings-group h3 {
   margin: 0 0 9px;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
   font-weight: 720;
 }
 
@@ -1374,7 +1374,7 @@ code {
 
 .field-row span {
   color: var(--ink);
-  font-size: 0.8rem;
+  font-size: var(--font-size-min);
 }
 
 .field-row input {
@@ -1385,7 +1385,7 @@ code {
 .field-row small {
   grid-column: 2;
   color: var(--faint);
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
   font-weight: 450;
 }
 
@@ -1405,7 +1405,7 @@ code {
 .setting-copy strong {
   display: block;
   color: var(--ink);
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
   font-weight: 640;
 }
 
@@ -1413,7 +1413,7 @@ code {
   display: block;
   margin-top: 2px;
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
 }
 
 .toggle-switch {
@@ -1456,7 +1456,7 @@ code {
 
 .settings-footer span {
   color: var(--faint);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
 }
 
 .runtime-detail {
@@ -1543,7 +1543,7 @@ code {
 
 .metrics-row dt {
   color: var(--faint);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
   font-weight: 680;
 }
 
@@ -1613,7 +1613,7 @@ code {
 .proxy-group header p {
   margin: 2px 0 0;
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
 }
 
 .proxy-group .node-list {
@@ -1655,21 +1655,21 @@ code {
 
 .node-name {
   overflow: hidden;
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .node-meta {
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
   white-space: nowrap;
 }
 
 .node-test {
   min-height: 32px;
   padding-inline: 7px;
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
 }
 
 .table-wrap {
@@ -1680,7 +1680,7 @@ code {
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
 }
 
 th {
@@ -1689,7 +1689,7 @@ th {
   z-index: 1;
   background: var(--surface);
   color: var(--faint);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
   font-weight: 720;
   text-align: left;
 }
@@ -1713,7 +1713,7 @@ td {
 .secondary-cell {
   margin-top: 2px;
   color: var(--faint);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
 }
 
 .numeric {
@@ -1734,7 +1734,7 @@ td {
 .row-action {
   min-height: 28px;
   padding: 4px 8px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
 }
 
 .table-limit {
@@ -1803,7 +1803,7 @@ td {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 11px;
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
 }
 
 .validation-note span {
@@ -1816,7 +1816,7 @@ td {
 
 .preview-section h3 {
   margin: 0 0 8px;
-  font-size: 0.84rem;
+  font-size: var(--font-size-min);
   font-weight: 700;
 }
 
@@ -1838,27 +1838,27 @@ td {
 .preview-summary-grid span {
   display: block;
   color: var(--faint);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
 }
 
 .preview-summary-grid strong {
   display: block;
   margin-top: 2px;
-  font-size: 0.84rem;
+  font-size: var(--font-size-min);
   font-variant-numeric: tabular-nums;
 }
 
 .preview-chain-line {
   margin: 7px 0 0;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
 }
 
 .preview-error-list {
   margin: 0;
   padding-left: 20px;
   color: var(--danger);
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
 }
 
 .yaml-preview {
@@ -1870,7 +1870,7 @@ td {
   padding: 11px;
   background: var(--surface-inset);
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
   line-height: 1.5;
   white-space: pre;
 }
@@ -1886,7 +1886,7 @@ td {
 .diff-details summary {
   color: var(--muted);
   cursor: pointer;
-  font-size: 0.76rem;
+  font-size: var(--font-size-min);
   font-weight: 650;
 }
 
@@ -2016,7 +2016,7 @@ td {
 
 .simple-brand div > span {
   color: var(--faint);
-  font-size: 0.72rem;
+  font-size: var(--font-size-min);
 }
 
 .simple-main {
@@ -2064,7 +2064,7 @@ td {
 
 .simple-power-button small {
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
 }
 
 .simple-power-orb {
@@ -2109,14 +2109,14 @@ td {
 
 .simple-exit-grid dt {
   color: var(--faint);
-  font-size: 0.68rem;
+  font-size: var(--font-size-min);
   font-weight: 700;
 }
 
 .simple-exit-grid dd {
   overflow: hidden;
   margin: 3px 0 0;
-  font-size: 0.82rem;
+  font-size: var(--font-size-min);
   font-weight: 680;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2147,7 +2147,7 @@ td {
 .simple-list-heading p {
   margin: 2px 0 0;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: var(--font-size-min);
 }
 
 .simple-node-list {
@@ -2195,7 +2195,7 @@ td {
 
 .simple-node-title-line strong {
   overflow: hidden;
-  font-size: 0.84rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2203,7 +2203,7 @@ td {
 .simple-node-subtitle {
   overflow: hidden;
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: var(--font-size-min);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2215,7 +2215,7 @@ td {
   border-radius: 999em;
   background: var(--surface);
   color: var(--muted);
-  font-size: 0.62rem;
+  font-size: var(--font-size-min);
   font-weight: 700;
 }
 
@@ -2227,7 +2227,7 @@ td {
 
 .simple-node-latency {
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  font-size: 0.78rem;
+  font-size: var(--font-size-min);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2251,7 +2251,7 @@ td {
 .simple-empty-inline {
   padding: 20px 16px;
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-min);
   text-align: center;
 }
 
